@@ -277,10 +277,6 @@ The routing code is importable, so a Go program can call TypeSafe through
 brout's router, with no config file and no gateway process, and can serve
 brout's HTTP API itself:
 
-```sh
-go get github.com/victorarias/brout
-```
-
 ```go
 package main
 
@@ -324,7 +320,7 @@ func main() {
 }
 ```
 
-`decision`, `provider` (with `provider/systemone` and `provider/openai`),
+Run `go mod tidy` to fetch the module. `decision`, `provider` (with `provider/systemone` and `provider/openai`),
 `router` and `server` are the public packages, and their Go doc comments
 describe each identifier. `systemone.TypeSafe` and `systemone.SubQ` are the
 built-in specs, and `openai.New` takes OpenAI's or a gateway's base URL. The
