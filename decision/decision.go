@@ -1,7 +1,20 @@
 // Package decision holds brout's System One request and response types.
 //
-// A request is parsed once, into these types, and every provider adapter
-// works from them.
+// A request is parsed once, with Parse, into these types, and every provider
+// adapter works from them. Router.Decide takes a Request and returns a
+// Response or a *Error.
+//
+// To ask one question, build the Request directly:
+//
+//	req := decision.Request{
+//		State: json.RawMessage(`"I was charged twice."`),
+//		Questions: map[string]decision.Question{
+//			"billing": {Type: decision.Noul, Instructions: json.RawMessage(`"Is this about billing?"`)},
+//		},
+//	}
+//
+// Model is empty for an auto request. Answers come back in Response.Answers,
+// by question name.
 package decision
 
 import (
@@ -12,13 +25,13 @@ import (
 	"slices"
 )
 
-// Type is a question or answer type.
+// Type is the type of a question and of its answer.
 type Type string
 
 const (
-	Noul   Type = "noul"
-	Choice Type = "choice"
-	Score  Type = "score"
+	Noul   Type = "noul"   // answered with a probability, Answer.Noul
+	Choice Type = "choice" // answered with one option's name, Answer.Choice
+	Score  Type = "score"  // answered with a level, Answer.Score
 )
 
 // Request is a parsed System One request.
@@ -50,6 +63,7 @@ type Response struct {
 	Usage   Usage             `json:"usage"`
 }
 
+// Usage is the tokens a call used.
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
@@ -97,6 +111,7 @@ type Error struct {
 	Message string
 }
 
+// Error returns the error type and message.
 func (e *Error) Error() string { return e.Type + ": " + e.Message }
 
 // MarshalJSON encodes the error in brout's error shape.

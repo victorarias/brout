@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/victorarias/brout/internal/server"
+	"github.com/victorarias/brout/server"
 )
 
 // Version is the entry version this brout writes. A later brout must read

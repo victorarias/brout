@@ -8,27 +8,34 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"github.com/victorarias/brout/internal/decision"
+	"github.com/victorarias/brout/decision"
 )
 
-// Provider is one upstream API, such as typesafe or subq.
+// Provider is one upstream API, such as typesafe or subq. Build one with
+// systemone.New or openai.New, and hand a map of them, keyed by provider name,
+// to router.New.
 type Provider interface {
+	// Limits returns the request limits the router checks before it calls
+	// the provider.
 	Limits() Limits
 	// Decide sends req to the provider's model, the part of the model id
 	// after "<provider>/". A failed call returns an *Error.
 	Decide(ctx context.Context, model string, req decision.Request) (decision.Response, error)
 }
 
-// Limits are the request limits a provider documents (F3).
+// Limits are the request limits a provider documents (F3). A router skips a
+// model whose provider's limits reject the request.
 type Limits struct {
 	Questions, ChoiceOptions, ScoreLevels Range // a zero Range is unknown and unchecked
 	NameLength                            int   // most characters in a question name; zero is unchecked
 }
 
-// Range is an inclusive count range.
+// Range is an inclusive count range. The zero Range means unknown, and a
+// Max of zero means no upper bound.
 type Range struct{ Min, Max int }
 
-// Check returns why modelID cannot take req, or "" when it can.
+// Check returns why modelID cannot take req, or "" when it can. The message
+// is what brout sends its caller, so it names modelID.
 func (l Limits) Check(modelID string, req decision.Request) string {
 	if msg := l.Questions.check(modelID, "questions", "the request has", len(req.Questions)); msg != "" {
 		return msg
@@ -69,17 +76,19 @@ func (r Range) check(modelID, what, subject string, n int) string {
 	return ""
 }
 
-// Error is a failed call to a provider.
+// Error is a failed call to a provider. An adapter's Decide returns one, and
+// the router turns it into a *decision.Error.
 type Error struct {
 	Unavailable bool   // D8: true sends an auto request on to the next model
 	Status      int    // the provider's HTTP status; 0 for a transport error or timeout
 	Message     string // names the model and quotes what the provider said
 }
 
+// Error returns the message.
 func (e *Error) Error() string { return e.Message }
 
 // Unavailable reports whether a provider status sends an auto request on to
-// the next model (D8). Every other 4xx is a rejection: a caller bug that a
+// the next model (D8): 401, 402, 403, 429, 529 and any 5xx. Every other 4xx is a rejection: a caller bug that a
 // second provider would hide. 401 and 403 mean brout's key is wrong.
 func Unavailable(status int) bool {
 	switch status {
