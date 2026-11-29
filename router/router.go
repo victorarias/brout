@@ -24,7 +24,7 @@ import (
 	"github.com/victorarias/brout/provider"
 )
 
-// StatusCanceled is the HTTP status brout records for a request of a request whose caller went away.
+// StatusCanceled is the HTTP status brout records for a request whose caller went away.
 const StatusCanceled = 499
 
 // Router decides requests. It holds no state between requests, and many
