@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/victorarias/brout/internal/provider"
-	"github.com/victorarias/brout/internal/provider/openai"
-	"github.com/victorarias/brout/internal/provider/systemone"
-	"github.com/victorarias/brout/internal/router"
-	"github.com/victorarias/brout/internal/server"
+	"github.com/victorarias/brout/provider"
+	"github.com/victorarias/brout/provider/openai"
+	"github.com/victorarias/brout/provider/systemone"
+	"github.com/victorarias/brout/router"
+	"github.com/victorarias/brout/server"
 )
 
 // The request whose translation was sent live to /v1/decisions on

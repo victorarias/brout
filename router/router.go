@@ -1,5 +1,14 @@
 // Package router picks the model for a request: the one the caller named, or
 // the routing list in order, failing over when an attempt is unavailable.
+//
+// To route to TypeSafe alone, with no config file:
+//
+//	providers := map[string]provider.Provider{
+//		"typesafe": systemone.New("typesafe", systemone.TypeSafe,
+//			http.Header{"Authorization": {"Bearer " + key}}, &http.Client{}),
+//	}
+//	r := router.New(providers, []string{"typesafe/jev-latest"}, 4*time.Second, router.RealClock{})
+//	res, attempts, err := r.Decide(ctx, req)
 package router
 
 import (
@@ -11,14 +20,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/victorarias/brout/internal/decision"
-	"github.com/victorarias/brout/internal/provider"
+	"github.com/victorarias/brout/decision"
+	"github.com/victorarias/brout/provider"
 )
 
-// StatusCanceled is the status of a request whose caller went away.
+// StatusCanceled is the HTTP status brout records for a request of a request whose caller went away.
 const StatusCanceled = 499
 
-// Router decides requests.
+// Router decides requests. It holds no state between requests, and many
+// goroutines may call Decide at once.
 type Router struct {
 	providers map[string]provider.Provider
 	routing   []string
@@ -27,6 +37,7 @@ type Router struct {
 }
 
 // Clock is the time source for attempt durations and the attempt timeout.
+// Use RealClock outside tests.
 type Clock interface {
 	Now() time.Time
 	// AfterFunc calls f after d, unless stop is called first.
@@ -36,13 +47,15 @@ type Clock interface {
 // RealClock is the wall clock.
 type RealClock struct{}
 
+// Now returns time.Now.
 func (RealClock) Now() time.Time { return time.Now() }
 
+// AfterFunc calls f after d, as time.AfterFunc does.
 func (RealClock) AfterFunc(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
 
 var errAttemptTimeout = errors.New("attempt timeout")
 
-// Attempt is one call to one provider.
+// Attempt is one call to one provider, as Decide reports it for logging.
 type Attempt struct {
 	Model    string // model id
 	Status   int    // the provider's status; 0 for a transport error or timeout
@@ -50,16 +63,21 @@ type Attempt struct {
 	Duration time.Duration
 }
 
-// New returns a router. routing holds model ids whose providers are in
-// providers; config loading checks that.
+// New returns a router. providers is keyed by provider name, and routing
+// holds model ids "<provider>/<model>" for auto requests, tried in order. A
+// routing id whose provider is not in providers makes Decide panic, so the
+// caller checks that. timeout bounds each attempt, not the whole request.
 func New(providers map[string]provider.Provider, routing []string, timeout time.Duration, clock Clock) *Router {
 	return &Router{providers: providers, routing: routing, timeout: timeout, clock: clock}
 }
 
-// Routing returns the routing list.
+// Routing returns the routing list, the model ids an auto request tries.
 func (r *Router) Routing() []string { return r.routing }
 
-// Decide answers req. An error is a *decision.Error.
+// Decide answers req: the model it names, or the first model in the routing
+// list that fits and is available. It returns every attempt it made, also on
+// failure. An error is a *decision.Error, whose Type is no_model_fits,
+// unknown_model, limit, rejected, unavailable or canceled.
 func (r *Router) Decide(ctx context.Context, req decision.Request) (decision.Response, []Attempt, error) {
 	if req.Model != "" {
 		return r.decideNamed(ctx, req)

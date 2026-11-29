@@ -13,10 +13,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/victorarias/brout/internal/decision"
-	"github.com/victorarias/brout/internal/provider"
+	"github.com/victorarias/brout/decision"
+	"github.com/victorarias/brout/provider"
 )
 
+// DefaultBaseURL is OpenAI's own API. A gateway that serves the same API takes
+// its own base URL in New.
 const DefaultBaseURL = "https://api.openai.com"
 
 // Limits were measured against gpt-6-luna on 2026-10-25: 401 questions, 1 or
@@ -36,16 +38,24 @@ type Adapter struct {
 	client  *http.Client
 }
 
+// New returns an adapter for an endpoint that serves OpenAI's
+// POST /v1/decisions. name is the prefix of its model ids in a routing list,
+// such as "openai". baseURL is DefaultBaseURL or a gateway's address, without
+// /v1/decisions. headers is sent on every request, so it carries the
+// credentials, such as Authorization: Bearer <key>. client makes the calls.
 func New(name, baseURL string, headers http.Header, client *http.Client) *Adapter {
 	return &Adapter{name: name, baseURL: strings.TrimRight(baseURL, "/"), headers: headers, client: client}
 }
 
+// Limits returns Limits.
 func (a *Adapter) Limits() provider.Limits { return Limits }
 
 // errorBodyLimit is a tripwire on how much of an error body brout reads.
 // OpenAI's error bodies seen live are under 400 bytes.
 const errorBodyLimit = 1 << 20
 
+// Decide sends req to model, such as "gpt-6-luna", translated to OpenAI's
+// shape. A failed call returns a *provider.Error.
 func (a *Adapter) Decide(ctx context.Context, model string, req decision.Request) (decision.Response, error) {
 	modelID := a.name + "/" + model
 	body, err := decision.Encode(translate(model, req))

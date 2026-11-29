@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/victorarias/brout/internal/config"
-	"github.com/victorarias/brout/internal/provider"
-	"github.com/victorarias/brout/internal/provider/openai"
-	"github.com/victorarias/brout/internal/provider/systemone"
 	"github.com/victorarias/brout/internal/requestlog"
-	"github.com/victorarias/brout/internal/router"
-	"github.com/victorarias/brout/internal/server"
+	"github.com/victorarias/brout/provider"
+	"github.com/victorarias/brout/provider/openai"
+	"github.com/victorarias/brout/provider/systemone"
+	"github.com/victorarias/brout/router"
+	"github.com/victorarias/brout/server"
 )
 
 var version = "dev"

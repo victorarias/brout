@@ -271,6 +271,65 @@ The default SDK model is a bare TypeSafe model name, so keep `defaultModel:
 brout accepts plain JSON, gzip, x-gzip, and zstd request bodies, including the
 SDKs' compressed requests.
 
+## Use brout from Go
+
+The routing code is importable, so a Go program can call TypeSafe through
+brout's router, with no config file and no gateway process, and can serve
+brout's HTTP API itself:
+
+```sh
+go get github.com/victorarias/brout
+```
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/victorarias/brout/decision"
+	"github.com/victorarias/brout/provider"
+	"github.com/victorarias/brout/provider/systemone"
+	"github.com/victorarias/brout/router"
+	"github.com/victorarias/brout/server"
+)
+
+func main() {
+	key := os.Getenv("TYPESAFE_API_KEY")
+	providers := map[string]provider.Provider{
+		"typesafe": systemone.New("typesafe", systemone.TypeSafe,
+			http.Header{"Authorization": {"Bearer " + key}}, &http.Client{}),
+	}
+	r := router.New(providers, []string{"typesafe/jev-latest"}, 4*time.Second, router.RealClock{})
+
+	res, _, err := r.Decide(context.Background(), decision.Request{
+		State: json.RawMessage(`"I was charged twice. Please fix this today."`),
+		Questions: map[string]decision.Question{
+			"billing": {Type: decision.Noul, Instructions: json.RawMessage(`"Is this about billing?"`)},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(res.Model, *res.Answers["billing"].Noul)
+
+	// The same router behind brout's HTTP API, which answers the curl above.
+	// The handler has no authentication, so keep it on loopback.
+	http.ListenAndServe("127.0.0.1:7979", server.New(server.Options{Router: r}))
+}
+```
+
+`decision`, `provider` (with `provider/systemone` and `provider/openai`),
+`router` and `server` are the public packages, and their Go doc comments
+describe each identifier. `systemone.TypeSafe` and `systemone.SubQ` are the
+built-in specs, and `openai.New` takes OpenAI's or a gateway's base URL. The
+config, request log and service code stay internal to the `brout` command.
+
 ## Run in the background on macOS
 
 Stop a foreground `brout serve` with Ctrl-C before installing the agent.

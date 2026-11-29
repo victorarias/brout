@@ -1,5 +1,11 @@
 // Package server is brout's HTTP surface: POST /v1/systemone and
-// GET /v1/models.
+// GET /v1/models, as an http.Handler. brout serve runs it, and a program that
+// embeds brout can serve it on its own listener:
+//
+//	srv := server.New(server.Options{Router: r})
+//	http.ListenAndServe("127.0.0.1:7979", srv)
+//
+// The handler has no authentication, so bind it to loopback.
 package server
 
 import (
@@ -16,15 +22,15 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/victorarias/brout/internal/decision"
-	"github.com/victorarias/brout/internal/router"
+	"github.com/victorarias/brout/decision"
+	"github.com/victorarias/brout/router"
 )
 
 // BodyLimit is a tripwire on the decompressed request body (F7): TypeSafe,
 // the largest any provider documents, accepts 32 MiB.
 const BodyLimit = 64 << 20
 
-// Exchange is one finished request, handed to Options.Finish once the outcome
+// Exchange is one finished request to POST /v1/systemone, handed to Options.Finish once the outcome
 // is known and before the response is written.
 type Exchange struct {
 	ID             string
@@ -39,19 +45,27 @@ type Exchange struct {
 	ReplayOf       string // the Brout-Replay-Of header: the id brout replay replays; "" otherwise
 }
 
+// Options configure a Server.
 type Options struct {
-	Router *router.Router
-	Now    func() time.Time
-	Stderr io.Writer      // failover lines
-	Finish func(Exchange) // optional
+	Router *router.Router   // required
+	Now    func() time.Time // the clock for request ids and durations; time.Now when nil
+	Stderr io.Writer        // failover lines; none when nil
+	Finish func(Exchange)   // optional; receives every request to POST /v1/systemone
 }
 
+// Server is brout's http.Handler.
 type Server struct {
 	opts Options
 	mux  *http.ServeMux
 }
 
+// New returns the handler for opts. It serves POST /v1/systemone, GET
+// /v1/models and an error body for every other path, and answers every
+// request with a Brout-Request-Id header.
 func New(opts Options) *Server {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 	s.mux.HandleFunc("POST /v1/systemone", s.systemOne)
 	s.mux.HandleFunc("GET /v1/models", s.models)
@@ -59,7 +73,7 @@ func New(opts Options) *Server {
 	return s
 }
 
-// ServeHTTP gives every response a Brout-Request-Id.
+// ServeHTTP serves one request. It gives every response a Brout-Request-Id.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Brout-Request-Id", s.requestID())
 	s.mux.ServeHTTP(w, r)

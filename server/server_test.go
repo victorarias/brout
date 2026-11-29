@@ -17,11 +17,11 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/victorarias/brout/internal/provider"
-	"github.com/victorarias/brout/internal/provider/systemone"
 	"github.com/victorarias/brout/internal/requestlog"
-	"github.com/victorarias/brout/internal/router"
-	"github.com/victorarias/brout/internal/server"
+	"github.com/victorarias/brout/provider"
+	"github.com/victorarias/brout/provider/systemone"
+	"github.com/victorarias/brout/router"
+	"github.com/victorarias/brout/server"
 )
 
 // A request with one question of each type, as TypeSafe's docs show them.
@@ -732,6 +732,26 @@ func TestUnknownRoute(t *testing.T) {
 	}
 	if !requestID.MatchString(r.header.Get("Brout-Request-Id")) {
 		t.Errorf("Brout-Request-Id %q", r.header.Get("Brout-Request-Id"))
+	}
+}
+
+// A program that embeds brout builds a server from a router alone.
+func TestRouterOnlyOptions(t *testing.T) {
+	fake := newFake(t, answers("x"))
+	providers := map[string]provider.Provider{
+		"typesafe": systemone.New("typesafe", systemone.Spec{BaseURL: fake.URL}, bearer("k"), &http.Client{}),
+	}
+	rt := router.New(providers, []string{"typesafe/jev-latest"}, 4*time.Second, router.RealClock{})
+	srv := httptest.NewServer(server.New(server.Options{Router: rt}))
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/systemone", "application/json", bytes.NewReader(request("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Brout-Request-Id") == "" {
+		t.Errorf("status %d, Brout-Request-Id %q", resp.StatusCode, resp.Header.Get("Brout-Request-Id"))
 	}
 }
 
