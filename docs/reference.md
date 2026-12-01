@@ -36,7 +36,8 @@ Header names are case-insensitive. A header may be set once across
 sets `Content-Type` itself, so neither header map may set it. A provider with
 only headers sends no `Authorization` header. Every routing entry must name a
 configured provider. Unknown config fields are errors. `serve` loads config
-once at startup.
+at startup. A Go program checks a document by the same rules through the
+`gateway` package, whose `gateway.File` store reads and writes this file.
 
 ## Provider limits
 

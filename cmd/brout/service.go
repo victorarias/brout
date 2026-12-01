@@ -38,8 +38,13 @@ func serviceCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	switch args[0] {
 	case "install":
-		cfg, err := config.LoadService(*configPath)
+		// launchd does not inherit the shell's environment, so the check
+		// resolves no api_key_env or headers_env.
+		cfg, err := config.LoadClient(*configPath)
 		if err != nil {
+			return err
+		}
+		if _, err := loadGateway(*configPath, nil); err != nil {
 			return err
 		}
 		state := os.Getenv("XDG_STATE_HOME")
