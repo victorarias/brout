@@ -26,7 +26,12 @@ const usage = `usage: brout <command> [flags]
 
 commands:
   version               print the brout version
-  serve                 run the gateway (POST /v1/systemone, GET /v1/models)
+  serve                 run the gateway (POST /v1/systemone, GET /v1/models,
+                        and the management API under /v1/config)
+  reload [--url url]    make the running gateway read its config file again
+  test <model id> [--url url]
+                        send one small question to a model through the running
+                        gateway
   logs [--limit n]      list the newest requests in the request log
   logs show <id>        print one request log entry
   replay <id> [--model <model id>]
@@ -66,6 +71,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 		return logs(args[1:], stdout, stderr)
 	case "replay":
 		return replay(ctx, args[1:], stdout, stderr)
+	case "reload":
+		return reload(ctx, args[1:], stdout, stderr)
+	case "test":
+		return testModel(ctx, args[1:], stdout, stderr)
 	case "service":
 		return serviceCommand(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -94,6 +103,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready f
 
 	opts := server.Options{
 		Router: g,
+		Manage: g,
 		Now:    time.Now,
 		Stderr: stderr,
 	}

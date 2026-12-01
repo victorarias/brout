@@ -156,7 +156,8 @@ enabled = true
 # dir = "~/.local/state/brout/logs"
 ```
 
-Restart `brout serve` after you edit the config. For another config location,
+After you edit the config, run `brout reload`; see
+[Change a running brout](#change-a-running-brout). For another config location,
 run `brout serve --config /absolute/path/config.toml`. The default config is
 `$XDG_CONFIG_HOME/brout/config.toml` when `XDG_CONFIG_HOME` is set.
 
@@ -221,6 +222,52 @@ curl --fail-with-body http://127.0.0.1:7979/v1/models
 See [provider limits and state translation](docs/reference.md#provider-limits)
 before sending large requests. brout does not count tokens, so a provider's
 context-length rejection does not trigger failover.
+
+## Change a running brout
+
+`brout serve` takes a new config with no restart. After you edit
+`config.toml`, run:
+
+```sh
+brout reload
+brout test gateway/gpt-6-luna
+```
+
+`reload` makes the running brout read its config file again. The next request
+uses the new providers and routing, and a request already in flight finishes
+on the old ones. A config that breaks a rule is refused with the field it
+names, and brout keeps serving the config it had. `listen` and `[log]` change
+only when `brout serve` starts.
+
+`test` sends one small question to one model through the running brout. It
+prints how long the model took to answer, or fails with the status and the
+reason, such as a 401 for a wrong key. Both commands call the address in the
+config's `listen`, and take `--config` and `--url` as `brout replay` does.
+
+A program on the same machine can read and replace the providers and routing
+over HTTP:
+
+```sh
+curl --fail-with-body http://127.0.0.1:7979/v1/config
+curl --fail-with-body -X PUT -H 'Content-Type: application/json' \
+  --data @config.json http://127.0.0.1:7979/v1/config
+```
+
+The document has the fields of `config.toml` other than `listen` and `[log]`,
+in JSON. A read shows `true` in place of every API key and header value, so
+no secret leaves brout. In a write, `true` keeps the stored secret. brout
+refuses it when the provider's `base_url` or `protocol` changed, so a key
+cannot be pointed at another server; give the secret again. A write replaces
+the whole document, applies it to the next request, and rewrites
+`config.toml` with mode 600, keeping `listen` and `[log]`. The first write
+drops the file's comments.
+
+The management API has no token. It answers only a request that arrived on a
+loopback address, whose `Host` header names a loopback address or
+`localhost`, and that says `Content-Type: application/json` when it has a
+body. These checks keep out other machines and web pages in your browser. Any
+program you run on the machine can change brout's providers, as it can read
+`config.toml`. See the [management API reference](docs/reference.md#management-api).
 
 ## Use the TypeSafe SDKs
 
@@ -333,7 +380,9 @@ for that provider, unless its `base_url` or `protocol` changed.
 (`gateway.File(path)` is the one `brout serve` uses, and `Reload` reads it
 again), and an `Env` function for `api_key_env` and `headers_env`, which a
 gateway with no `Env` refuses. `g.Test(ctx, "typesafe/jev-latest")` sends one
-small question to one model and returns the attempt.
+small question to one model and returns the attempt. `server.Options.Manage`
+takes the gateway to serve the management API beside the decision API, as
+`brout serve` does.
 
 `decision`, `gateway`, `provider` (with `provider/systemone` and
 `provider/openai`), `router` and `server` are the public packages, and their
@@ -381,7 +430,8 @@ brout service uninstall
 ```
 
 Uninstall waits for the process to exit. It keeps your config and logs. After
-changing the config or replacing the binary, run uninstall followed by install.
+changing providers or routing, run `brout reload`. After changing `listen` or
+`[log]`, or replacing the binary, run uninstall followed by install.
 
 For startup errors and failover messages, read
 `~/.local/state/brout/service.stderr.log`. Startup output is in
@@ -430,7 +480,8 @@ Errors have this shape, with a `Brout-Request-Id` response header. IDs from
 
 The error types are `invalid_request`, `unsupported`, `unknown_model`, `limit`,
 `no_model_fits`, `rejected`, `unavailable`, `body_too_large`, `canceled`,
-`not_found`, and `internal`. See the [HTTP and error reference](docs/reference.md#http-contract)
+`not_found`, and `internal`. The management API adds `invalid_config` and
+`forbidden`. See the [HTTP and error reference](docs/reference.md#http-contract)
 for statuses and causes.
 
 ## Build and verify changes

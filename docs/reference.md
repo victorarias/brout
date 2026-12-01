@@ -4,7 +4,9 @@
 
 The default config path is `$XDG_CONFIG_HOME/brout/config.toml`, or
 `~/.config/brout/config.toml` when `XDG_CONFIG_HOME` is unset. `serve`, `logs`,
-`logs show`, `replay`, and `service install` accept `--config`.
+`logs show`, `replay`, `reload`, `test`, and `service install` accept
+`--config`. `replay`, `reload`, and `test` call the running `serve` at the
+config's `listen`, or at `--url`.
 `service status` reads the config path from the installed plist.
 
 | Field | Default | Meaning |
@@ -36,7 +38,10 @@ Header names are case-insensitive. A header may be set once across
 sets `Content-Type` itself, so neither header map may set it. A provider with
 only headers sends no `Authorization` header. Every routing entry must name a
 configured provider. Unknown config fields are errors. `serve` loads config
-at startup. A Go program checks a document by the same rules through the
+at startup, and loads the providers, routing, and `attempt_timeout` again on
+`brout reload` or `POST /v1/config/reload`. `listen` and `[log]` change only
+on a restart. A config file must hold each secret itself: `true` in place of
+a secret is an error in the file. A Go program checks a document by the same rules through the
 `gateway` package, whose `gateway.File` store reads and writes this file.
 
 ## Provider limits
@@ -122,11 +127,84 @@ Errors have the form
 | `body_too_large` | 413 | Body exceeds 64 MiB after decompression |
 | `canceled` | 499 in the log | Caller canceled the request |
 | `not_found` | 404 | Unknown HTTP path or method |
+| `invalid_config` | 422 | The management API refused a document; see [Management API](#management-api) |
+| `forbidden` | 403 | A management request failed one of the [checks](#management-api) |
 | `internal` | 500 | Unexpected internal error |
 
 An unavailable attempt is a connection error, timeout, HTTP 401, 402, 403, 429,
 or any 5xx. Other 4xx responses are rejections. brout logs every attempt and
 prints a line to stderr for each failover. brout never retries an attempt.
+
+## Management API
+
+`brout serve` also serves these routes. They manage the document: the
+providers, `routing`, and `attempt_timeout` of `config.toml`, without
+`listen` and `[log]`.
+
+| Request | Answer |
+| --- | --- |
+| `GET /v1/config` | 200, the document with `true` for each secret |
+| `PUT /v1/config`, a document | 200, the document as stored. 422 `invalid_config` when it breaks a rule |
+| `POST /v1/config/test`, `{"model": "gateway/gpt-6-luna"}` | 200, the attempt, whether or not the model answered |
+| `POST /v1/config/reload` | 200, the document read again from `config.toml`. 422 `invalid_config` when the file breaks a rule |
+
+The document as `GET /v1/config` returns it:
+
+```json
+{
+  "routing": ["typesafe/jev-latest", "gateway/gpt-6-luna"],
+  "attempt_timeout": "4s",
+  "providers": {
+    "typesafe": {"api_key": true},
+    "gateway": {"protocol": "openai", "base_url": "https://gateway.example.com/openai", "headers": {"x-api-key": true}}
+  }
+}
+```
+
+The fields and rules are those of the [config](#config), with the same names.
+Empty fields are left out. A secret is a provider's `api_key` or the value of
+any entry in its `headers`. A read returns `true` in place of each secret
+that is set, and never a secret's value. In a `PUT`, a secret is a string or
+`true`. `true` keeps the secret stored for the provider of the same name, and
+is refused when no secret is stored there, or when that provider's `base_url`
+or `protocol` changed. A `PUT` replaces the whole document: a provider or
+header left out is removed. A field that is not part of the document, such as
+`listen`, is a 422 `invalid_request`.
+
+A `PUT` that passes the rules is saved before it applies. `serve` rewrites
+`config.toml` through a temporary file and a rename, with mode 600, keeps
+`listen` and `[log]`, and drops the file's comments. The next request uses
+the new document. Applying calls no provider. A refused `PUT` or reload
+leaves the document and the file as they were.
+
+A refused document answers 422 with the field it breaks, spelled as in
+`config.toml`:
+
+```json
+{"detail":{"error_type":"invalid_config","field":"routing[1]","message":"routing entry \"gatewy/gpt-6-luna\" names provider \"gatewy\", which has no [providers.gatewy] section"}}
+```
+
+`field` is absent when the error names no field, such as a reload of a file
+that is not valid TOML.
+
+The test answer is one attempt:
+
+```json
+{"model": "gateway/gpt-6-luna", "status": 401, "error": "gateway/gpt-6-luna answered 401: invalid API key", "duration_ms": 112}
+```
+
+`status` is the provider's HTTP status, or 0 when it sent no response or the
+model cannot be called, such as one whose provider is not configured.
+`error` is absent when the model answered. A test sends one choice question
+and takes one attempt timeout at most.
+
+The management API has no token. A request answers 403 `forbidden`, naming
+the check, unless the connection arrived on a loopback address, the `Host`
+header names a loopback address or `localhost`, and a request with a body
+says `Content-Type: application/json`. The first check keeps out other
+machines. The second keeps out a web page that points its own name at
+127.0.0.1, and the third a page that posts a form. The decision API makes
+none of these checks. Management requests are not written to the request log.
 
 ## Request log entry
 

@@ -1,12 +1,15 @@
 // Package server is brout's HTTP surface: POST /v1/systemone and
-// GET /v1/models, as an http.Handler. brout serve runs it, and a program that
+// GET /v1/models, and with Options.Manage the management API under
+// /v1/config, as an http.Handler. brout serve runs it, and a program that
 // embeds brout can serve it on its own listener, with a *router.Router or a
 // *gateway.Gateway as the Router:
 //
 //	srv := server.New(server.Options{Router: r})
 //	http.ListenAndServe("127.0.0.1:7979", srv)
 //
-// The handler has no authentication, so bind it to loopback.
+// The decision API has no authentication, so bind it to loopback. The
+// management API answers only requests from this machine that a web page
+// cannot send.
 package server
 
 import (
@@ -25,6 +28,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/victorarias/brout/decision"
+	"github.com/victorarias/brout/gateway"
 	"github.com/victorarias/brout/router"
 )
 
@@ -57,6 +61,7 @@ type Exchange struct {
 // Options configure a Server.
 type Options struct {
 	Router Decider          // required
+	Manage *gateway.Gateway // serves GET and PUT /v1/config, POST /v1/config/test and /v1/config/reload; nil serves the decision API alone
 	Now    func() time.Time // the clock for request ids and durations; time.Now when nil
 	Stderr io.Writer        // failover lines; none when nil
 	Finish func(Exchange)   // optional; receives every request to POST /v1/systemone
@@ -69,8 +74,9 @@ type Server struct {
 }
 
 // New returns the handler for opts. It serves POST /v1/systemone, GET
-// /v1/models and an error body for every other path, and answers every
-// request with a Brout-Request-Id header.
+// /v1/models, the management API when opts.Manage is set, and an error body
+// for every other path, and answers every request with a Brout-Request-Id
+// header.
 func New(opts Options) *Server {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -78,6 +84,9 @@ func New(opts Options) *Server {
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 	s.mux.HandleFunc("POST /v1/systemone", s.systemOne)
 	s.mux.HandleFunc("GET /v1/models", s.models)
+	if opts.Manage != nil {
+		s.manage()
+	}
 	s.mux.HandleFunc("/", s.notFound)
 	return s
 }
@@ -187,11 +196,19 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	body, _ := decision.Encode(&decision.Error{
 		Type:    "not_found",
-		Message: fmt.Sprintf("brout has no %s %s; it serves POST /v1/systemone and GET /v1/models", r.Method, r.URL.Path),
+		Message: fmt.Sprintf("brout has no %s %s; it serves %s", r.Method, r.URL.Path, s.serves()),
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusNotFound)
 	w.Write(body)
+}
+
+// serves names the routes the server serves, for the not_found message.
+func (s *Server) serves() string {
+	if s.opts.Manage == nil {
+		return "POST /v1/systemone and GET /v1/models"
+	}
+	return "POST /v1/systemone, GET /v1/models, GET and PUT /v1/config, POST /v1/config/test and POST /v1/config/reload"
 }
 
 // requestID returns an id that starts with its UTC day, such as

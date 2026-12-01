@@ -213,3 +213,77 @@ api_key = "s1-key"
 		t.Errorf("serve returned %v after shutdown", err)
 	}
 }
+
+// A running brout serve takes a hand edit with brout reload, and brout test
+// reports whether a model answers, with no restart.
+func TestReloadAndTestTalkToTheRunningServe(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer right" {
+			w.WriteHeader(401)
+			io.WriteString(w, `{"detail":"invalid API key"}`)
+			return
+		}
+		io.WriteString(w, `{"model":"jev-1.14.0","answers":{"check":{"type":"choice","choice":"no","confidence":1,"probabilities":{"no":1}}},"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+	providers := `
+[providers.typesafe]
+api_key = "right"
+base_url = "` + upstream.URL + `"
+[providers.wrong]
+protocol = "systemone"
+api_key = "wrong"
+base_url = "` + upstream.URL + `"
+`
+	path := writeConfig(t, "listen = \"127.0.0.1:0\"\nrouting = [\"typesafe/jev-latest\"]\n"+providers)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	addrc := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"serve", "--config", path}, io.Discard, io.Discard, func(addr string) { addrc <- addr })
+	}()
+	var addr string
+	select {
+	case addr = <-addrc:
+	case err := <-done:
+		t.Fatalf("serve exited: %v", err)
+	}
+	url := "http://" + addr
+	brout := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(context.Background(), append(args, "--config", path, "--url", url), &out, io.Discard, nil)
+		return out.String(), err
+	}
+
+	os.WriteFile(path, []byte("listen = \"127.0.0.1:0\"\nrouting = [\"typesafe/jev-latest\", \"wrong/jev-latest\"]\n"+providers), 0o600)
+	if out, err := brout("reload"); err != nil || out != "brout at "+url+" reloaded its config; routing typesafe/jev-latest, wrong/jev-latest\n" {
+		t.Errorf("reload: %q, %v", out, err)
+	}
+	resp, err := http.Get(url + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(models), `"name":"wrong/jev-latest"`) {
+		t.Errorf("models after reload: %s", models)
+	}
+
+	if out, err := brout("test", "typesafe/jev-latest"); err != nil || !strings.HasPrefix(out, "typesafe/jev-latest answered in ") {
+		t.Errorf("test typesafe: %q, %v", out, err)
+	}
+	if _, err := brout("test", "wrong/jev-latest"); err == nil || !strings.Contains(err.Error(), "wrong/jev-latest answered 401: ") || !strings.Contains(err.Error(), "invalid API key") {
+		t.Errorf("test wrong: %v", err)
+	}
+
+	os.WriteFile(path, []byte("routing = [\"gatewy/x\"]\n"+providers), 0o600)
+	if _, err := brout("reload"); err == nil || !strings.Contains(err.Error(), "answered 422: "+`routing entry "gatewy/x" names provider "gatewy"`) {
+		t.Errorf("refused reload: %v", err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve returned %v after shutdown", err)
+	}
+}
