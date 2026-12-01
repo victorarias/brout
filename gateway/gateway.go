@@ -135,8 +135,10 @@ func (g *Gateway) Config() Config {
 		if !p.APIKey.IsZero() {
 			p.APIKey = Kept
 		}
-		for h := range p.Headers {
-			p.Headers[h] = Kept
+		for h, v := range p.Headers {
+			if !v.IsZero() {
+				p.Headers[h] = Kept
+			}
 		}
 		doc.Providers[name] = p
 	}
@@ -149,7 +151,7 @@ func (g *Gateway) Decide(ctx context.Context, req decision.Request) (decision.Re
 }
 
 // Routing returns the current routing list.
-func (g *Gateway) Routing() []string { return g.current.Load().router.Routing() }
+func (g *Gateway) Routing() []string { return slices.Clone(g.current.Load().router.Routing()) }
 
 // testRequest is the small question Test asks: one choice, which every
 // provider brout knows accepts.
@@ -162,9 +164,12 @@ var testRequest = decision.Request{
 // Test sends one small choice question to model, such as
 // "gateway/gpt-6-luna", and returns the attempt: Status 200 when the model
 // answered, the provider's status or 0 and an Error when it did not. A model
-// the current document cannot call returns an attempt with Status 0 and
-// the reason in Error.
+// the current document cannot call, or no model, returns an attempt with
+// Status 0 and the reason in Error.
 func (g *Gateway) Test(ctx context.Context, model string) router.Attempt {
+	if model == "" {
+		return router.Attempt{Error: "name a model to test, such as typesafe/jev-latest"}
+	}
 	req := testRequest
 	req.Model = model
 	_, attempts, err := g.Decide(ctx, req)
@@ -278,7 +283,7 @@ func (g *Gateway) adapter(name string, p Provider) (provider.Provider, error) {
 	if err := unkept(field+".api_key", p.APIKey); err != nil {
 		return nil, err
 	}
-	key := p.APIKey.value
+	key := p.APIKey.reveal()
 	switch {
 	case key != "" && p.APIKeyEnv != "":
 		return nil, fail(field+".api_key", "%s sets both api_key and api_key_env; keep one", field)
@@ -322,7 +327,7 @@ func (g *Gateway) adapter(name string, p Provider) (provider.Provider, error) {
 		if err := unkept(source, p.Headers[h]); err != nil {
 			return nil, err
 		}
-		if err := set(h, p.Headers[h].value, source); err != nil {
+		if err := set(h, p.Headers[h].reveal(), source); err != nil {
 			return nil, err
 		}
 	}

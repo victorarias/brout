@@ -83,15 +83,31 @@ func (d *Duration) UnmarshalText(text []byte) error {
 
 // Secret is a write-only value: an API key or a header value. The zero
 // Secret is none. A Secret never prints its value: fmt shows "true" for a
-// secret that is set or kept. It encodes as its value only, in JSON and
-// TOML, so a Store can save it; Gateway.Config returns every secret as Kept.
+// secret that is set or kept, and the value sits behind a pointer, so a
+// Secret nested in another value prints as an address. It encodes as its
+// value only, in JSON and TOML, so a Store can save it; Gateway.Config
+// returns every secret as Kept. Two set secrets compare equal only when one
+// is a copy of the other.
 type Secret struct {
-	value string
+	value *string
 	kept  bool
 }
 
 // Set returns a Secret that holds value. Set("") is none.
-func Set(value string) Secret { return Secret{value: value} }
+func Set(value string) Secret {
+	if value == "" {
+		return Secret{}
+	}
+	return Secret{value: &value}
+}
+
+// reveal returns the value; "" for none or Kept.
+func (s Secret) reveal() string {
+	if s.value == nil {
+		return ""
+	}
+	return *s.value
+}
 
 // Kept is the mark true in place of a secret. In a read it says a secret is
 // stored. In Gateway.Apply it says keep the stored one. It encodes as true,
@@ -112,10 +128,13 @@ func (s Secret) String() string {
 
 // GoString keeps %#v from showing the value.
 func (s Secret) GoString() string {
-	if s.IsZero() {
+	switch {
+	case s.kept:
+		return "gateway.Kept"
+	case s.IsZero():
 		return "gateway.Secret{}"
 	}
-	return "gateway.Kept"
+	return `gateway.Set("...")`
 }
 
 // MarshalJSON encodes Kept as true and a set secret as its value.
@@ -156,7 +175,7 @@ func (s Secret) encoded() any {
 	case s.IsZero():
 		return nil
 	}
-	return s.value
+	return s.reveal()
 }
 
 // FieldError is a document that breaks a rule. Field names the bad field as

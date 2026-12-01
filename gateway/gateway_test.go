@@ -84,6 +84,12 @@ func newGateway(opts gateway.Options) *gateway.Gateway {
 	return gateway.New(opts)
 }
 
+// value is what a secret encodes as: its value, true for Kept, or null.
+func value(s gateway.Secret) string {
+	data, _ := json.Marshal(s)
+	return string(data)
+}
+
 func fieldOf(t *testing.T, err error) string {
 	t.Helper()
 	var fe *gateway.FieldError
@@ -130,6 +136,11 @@ func TestApplySwapsTheRouterUnderLoad(t *testing.T) {
 	}
 	if got := g.Routing(); len(got) != 1 || got[0] != "new/m" {
 		t.Errorf("routing %v", got)
+	} else {
+		got[0] = "changed/by-caller" // a caller's copy, not the gateway's
+	}
+	if got := decide(t, g); got != "new/new-1" || g.Routing()[0] != "new/m" {
+		t.Errorf("after a caller changed Routing's slice: %s, %v", got, g.Routing())
 	}
 	close(release)
 	if got := <-inflight; got != "old/old-1" {
@@ -165,11 +176,27 @@ func TestConfigNeverReturnsASecret(t *testing.T) {
 	if string(data) != want {
 		t.Errorf("json %s\nwant %s", data, want)
 	}
-	for _, shown := range []string{string(data), string(got.TOML()), fmt.Sprintf("%v %+v %#v", got, got, got), fmt.Sprintf("%v %+v %#v", doc, doc, doc)} {
+	type host struct{ doc gateway.Config } // fmt cannot call String on an unexported field
+	key := doc.Providers["gateway"].APIKey
+	for _, shown := range []string{string(data), string(got.TOML()), fmt.Sprintf("%v %+v %#v", got, got, got), fmt.Sprintf("%v %+v %#v", doc, doc, doc),
+		fmt.Sprintf("%v %+v %#v", host{doc}, host{doc}, host{doc}), fmt.Sprintf("%s %q %v", key, key, []any{key})} {
 		if strings.Contains(shown, "secret") {
 			t.Errorf("a secret shows: %s", shown)
 		}
 	}
+	// The document as read applies back, an empty header included.
+	withEmpty := g.Config()
+	withEmpty.Providers["gateway"].Headers["x-empty"] = gateway.Set("")
+	if err := g.Apply(withEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if read := g.Config(); !read.Providers["gateway"].Headers["x-empty"].IsZero() {
+		t.Errorf("an empty header reads as %s", value(read.Providers["gateway"].Headers["x-empty"]))
+	} else if err := g.Apply(read); err != nil {
+		t.Errorf("applying the document as read: %v", err)
+	}
+	got = g.Config()
+
 	// A caller that changes the document it got changes nothing.
 	got.Providers["gateway"].Headers["x-api-key"] = gateway.Set("changed")
 	if g.Config().Providers["gateway"].Headers["x-api-key"] != gateway.Kept {
@@ -274,6 +301,28 @@ func TestRefusedChangesKeepTheOldDocument(t *testing.T) {
 	}
 }
 
+// failingStore refuses every Save.
+type failingStore struct{ doc gateway.Config }
+
+func (s failingStore) Load() (gateway.Config, error) { return s.doc, nil }
+func (failingStore) Save(gateway.Config) error       { return errors.New("disk full") }
+
+// A failed Save refuses the Apply and leaves the old document serving.
+func TestFailedSaveKeepsTheOldDocument(t *testing.T) {
+	a, b := newFake(t, "a-1", nil), newFake(t, "b-1", nil)
+	g := newGateway(gateway.Options{Store: failingStore{gateway.Config{Routing: []string{"a/m"}, Providers: map[string]gateway.Provider{"a": s1(a, "k")}}}})
+	if err := g.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	err := g.Apply(gateway.Config{Routing: []string{"b/m"}, Providers: map[string]gateway.Provider{"b": s1(b, "k")}})
+	if err == nil || err.Error() != "disk full" {
+		t.Errorf("apply: %v", err)
+	}
+	if got := decide(t, g); got != "a/a-1" || g.Routing()[0] != "a/m" {
+		t.Errorf("serving %s, routing %v", got, g.Routing())
+	}
+}
+
 // A host with no Env refuses a document that names environment variables.
 func TestEnvironmentNamesNeedEnv(t *testing.T) {
 	f := newFake(t, "m", nil)
@@ -347,7 +396,7 @@ dir = "~/brout-logs"
 		!strings.Contains(string(data), "enabled = false") || !strings.Contains(string(data), `dir = "~/brout-logs"`) {
 		t.Errorf("host fields lost:\n%s", data)
 	}
-	if saved.Providers["a"].APIKey != gateway.Set("key-a") || saved.Providers["b"].Headers["x-api-key"] != gateway.Set("key b") ||
+	if value(saved.Providers["a"].APIKey) != `"key-a"` || value(saved.Providers["b"].Headers["x-api-key"]) != `"key b"` ||
 		strings.Join(saved.Routing, ",") != "b/m,a/m" || saved.AttemptTimeout != gateway.Duration(3*time.Second) {
 		t.Errorf("saved document:\n%s", data)
 	}
@@ -394,6 +443,28 @@ dir = "~/brout-logs"
 	}
 }
 
+// Save through a symbolic link writes the file it points to and keeps the link.
+func TestFileStoreKeepsASymlink(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "dotfiles.toml"), filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(target, []byte("listen = \"127.0.0.1:7990\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := newGateway(gateway.Options{Store: gateway.File(link)}).Apply(gateway.Config{Routing: []string{"typesafe/jev-latest"}, Providers: map[string]gateway.Provider{"typesafe": {APIKey: gateway.Set("k")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("link replaced: %v, %v", info, err)
+	}
+	data, _ := os.ReadFile(target)
+	if !strings.Contains(string(data), "typesafe/jev-latest") || !strings.Contains(string(data), `listen = "127.0.0.1:7990"`) {
+		t.Errorf("target:\n%s", data)
+	}
+}
+
 // ParseTOML reads true as Kept, names the host fields, and refuses unknown fields.
 func TestParseTOML(t *testing.T) {
 	doc, host, err := gateway.ParseTOML([]byte("listen = \"x\"\nrouting = [\"gw/m\"]\n[providers.gw]\napi_key = true\nheaders = { x-team = true, x-id = \"v\" }\n"))
@@ -401,7 +472,7 @@ func TestParseTOML(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := doc.Providers["gw"]
-	if strings.Join(host, ",") != "listen" || p.APIKey != gateway.Kept || p.Headers["x-team"] != gateway.Kept || p.Headers["x-id"] != gateway.Set("v") {
+	if strings.Join(host, ",") != "listen" || p.APIKey != gateway.Kept || p.Headers["x-team"] != gateway.Kept || value(p.Headers["x-id"]) != `"v"` {
 		t.Errorf("doc %#v, host %v", doc, host)
 	}
 	if round, _, err := gateway.ParseTOML(doc.TOML()); err != nil || string(round.TOML()) != string(doc.TOML()) {
@@ -434,5 +505,8 @@ func TestTest(t *testing.T) {
 	}
 	if a := g.Test(context.Background(), "none/m"); a.Status != 0 || !strings.Contains(a.Error, "not configured") {
 		t.Errorf("unconfigured: %+v", a)
+	}
+	if a := g.Test(context.Background(), ""); a.Status != 0 || a.Error == "" {
+		t.Errorf("no model: %+v", a)
 	}
 }

@@ -18,6 +18,7 @@ import (
 // a file must hold the value. Save rewrites the file with the document and
 // the host fields the file already has, listen and [log], through a
 // temporary file and a rename, with mode 600. Save drops the file's comments.
+// When path is a symbolic link, Save writes the file it points to.
 // Errors do not name path; the host adds it.
 func File(path string) Store { return fileStore{path} }
 
@@ -66,7 +67,11 @@ func (f fileStore) Save(doc Config) error {
 		buf.Write(tail)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(f.path), "."+filepath.Base(f.path)+".*") // mode 600
+	path := f.path
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target // keep a link, such as one into a dotfiles repository
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*") // mode 600
 	if err != nil {
 		return err
 	}
@@ -82,7 +87,7 @@ func (f fileStore) Save(doc Config) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), f.path)
+	return os.Rename(tmp.Name(), path)
 }
 
 // hostFields returns the file's listen and [log] as TOML: head goes before
