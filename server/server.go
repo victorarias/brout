@@ -1,6 +1,7 @@
 // Package server is brout's HTTP surface: POST /v1/systemone and
 // GET /v1/models, as an http.Handler. brout serve runs it, and a program that
-// embeds brout can serve it on its own listener:
+// embeds brout can serve it on its own listener, with a *router.Router or a
+// *gateway.Gateway as the Router:
 //
 //	srv := server.New(server.Options{Router: r})
 //	http.ListenAndServe("127.0.0.1:7979", srv)
@@ -10,6 +11,7 @@ package server
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +27,13 @@ import (
 	"github.com/victorarias/brout/decision"
 	"github.com/victorarias/brout/router"
 )
+
+// Decider answers requests: a *router.Router, or a *gateway.Gateway, whose
+// router can change between requests.
+type Decider interface {
+	Decide(context.Context, decision.Request) (decision.Response, []router.Attempt, error)
+	Routing() []string
+}
 
 // BodyLimit is a tripwire on the decompressed request body (F7): TypeSafe,
 // the largest any provider documents, accepts 32 MiB.
@@ -47,7 +56,7 @@ type Exchange struct {
 
 // Options configure a Server.
 type Options struct {
-	Router *router.Router   // required
+	Router Decider          // required
 	Now    func() time.Time // the clock for request ids and durations; time.Now when nil
 	Stderr io.Writer        // failover lines; none when nil
 	Finish func(Exchange)   // optional; receives every request to POST /v1/systemone

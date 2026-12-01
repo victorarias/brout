@@ -273,9 +273,10 @@ SDKs' compressed requests.
 
 ## Use brout from Go
 
-The routing code is importable, so a Go program can call TypeSafe through
-brout's router, with no config file and no gateway process, and can serve
-brout's HTTP API itself:
+A Go program can host brout itself, with no config file and no gateway
+process. A gateway holds the providers and routing list, the document, and
+the router built from it. `Apply` replaces the document while the program
+runs, and the same gateway serves brout's HTTP API:
 
 ```go
 package main
@@ -286,24 +287,25 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/victorarias/brout/decision"
-	"github.com/victorarias/brout/provider"
-	"github.com/victorarias/brout/provider/systemone"
-	"github.com/victorarias/brout/router"
+	"github.com/victorarias/brout/gateway"
 	"github.com/victorarias/brout/server"
 )
 
 func main() {
-	key := os.Getenv("TYPESAFE_API_KEY")
-	providers := map[string]provider.Provider{
-		"typesafe": systemone.New("typesafe", systemone.TypeSafe,
-			http.Header{"Authorization": {"Bearer " + key}}, &http.Client{}),
+	g := gateway.New(gateway.Options{})
+	err := g.Apply(gateway.Config{
+		Routing: []string{"typesafe/jev-latest"},
+		Providers: map[string]gateway.Provider{
+			"typesafe": {APIKey: gateway.Set(os.Getenv("TYPESAFE_API_KEY"))},
+		},
+	})
+	if err != nil {
+		panic(err) // a *gateway.FieldError names the bad field
 	}
-	r := router.New(providers, []string{"typesafe/jev-latest"}, 4*time.Second, router.RealClock{})
 
-	res, _, err := r.Decide(context.Background(), decision.Request{
+	res, _, err := g.Decide(context.Background(), decision.Request{
 		State: json.RawMessage(`"I was charged twice. Please fix this today."`),
 		Questions: map[string]decision.Question{
 			"billing": {Type: decision.Noul, Instructions: json.RawMessage(`"Is this about billing?"`)},
@@ -314,17 +316,31 @@ func main() {
 	}
 	fmt.Println(res.Model, *res.Answers["billing"].Noul)
 
-	// The same router behind brout's HTTP API, which answers the curl above.
+	// The same gateway behind brout's HTTP API, which answers the curl above.
 	// The handler has no authentication, so keep it on loopback.
-	http.ListenAndServe("127.0.0.1:7979", server.New(server.Options{Router: r}))
+	http.ListenAndServe("127.0.0.1:7979", server.New(server.Options{Router: g}))
 }
 ```
 
-Run `go mod tidy` to fetch the module. `decision`, `provider` (with `provider/systemone` and `provider/openai`),
-`router` and `server` are the public packages, and their Go doc comments
-describe each identifier. `systemone.TypeSafe` and `systemone.SubQ` are the
-built-in specs, and `openai.New` takes OpenAI's or a gateway's base URL. The
-config, request log and service code stay internal to the `brout` command.
+Run `go mod tidy` to fetch the module. A `gateway.Config` has the fields of
+`config.toml` other than `listen` and `[log]`, checked by the same rules,
+and `gateway.ParseTOML` reads one from a config file's text. A request that
+started before an `Apply` finishes on the old router. Secrets are write-only:
+`g.Config()` returns the document with `gateway.Kept` in place of each key
+and header value, and a document applied with `Kept` keeps the stored secret
+for that provider, unless its `base_url` or `protocol` changed.
+`gateway.Options` takes a `Store` that loads and saves the document
+(`gateway.File(path)` is the one `brout serve` uses, and `Reload` reads it
+again), and an `Env` function for `api_key_env` and `headers_env`, which a
+gateway with no `Env` refuses. `g.Test(ctx, "typesafe/jev-latest")` sends one
+small question to one model and returns the attempt.
+
+`decision`, `gateway`, `provider` (with `provider/systemone` and
+`provider/openai`), `router` and `server` are the public packages, and their
+Go doc comments describe each identifier. To call providers without a
+gateway, build adapters with `systemone.New` or `openai.New` and hand them to
+`router.New`; `server.Options.Router` takes a router or a gateway. The
+request log and service code stay internal to the `brout` command.
 
 ## Run in the background on macOS
 

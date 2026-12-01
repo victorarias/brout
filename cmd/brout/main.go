@@ -14,12 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/victorarias/brout/gateway"
 	"github.com/victorarias/brout/internal/config"
 	"github.com/victorarias/brout/internal/requestlog"
-	"github.com/victorarias/brout/provider"
-	"github.com/victorarias/brout/provider/openai"
-	"github.com/victorarias/brout/provider/systemone"
-	"github.com/victorarias/brout/router"
 	"github.com/victorarias/brout/server"
 )
 
@@ -86,14 +83,17 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready f
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.LoadClient(*configPath)
 	if err != nil {
 		return err
 	}
-	providers := buildProviders(cfg)
+	g, err := loadGateway(*configPath, os.LookupEnv)
+	if err != nil {
+		return err
+	}
 
 	opts := server.Options{
-		Router: router.New(providers, cfg.Routing, cfg.AttemptTimeout, router.RealClock{}),
+		Router: g,
 		Now:    time.Now,
 		Stderr: stderr,
 	}
@@ -122,37 +122,24 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, ready f
 	case <-ctx.Done():
 	}
 	// An in-flight request ends within one attempt timeout per routing model.
-	grace := cfg.AttemptTimeout * time.Duration(len(cfg.Routing)+1)
+	doc := g.Config()
+	timeout := time.Duration(doc.AttemptTimeout)
+	if timeout == 0 {
+		timeout = gateway.DefaultAttemptTimeout
+	}
+	grace := timeout * time.Duration(len(doc.Routing)+1)
 	shutdown, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	return hs.Shutdown(shutdown)
 }
 
-// buildProviders makes an adapter for each configured provider.
-func buildProviders(cfg config.Config) map[string]provider.Provider {
-	client := &http.Client{}
-	providers := map[string]provider.Provider{}
-	for name, pc := range cfg.Providers {
-		switch pc.Protocol {
-		case config.OpenAI:
-			baseURL := openai.DefaultBaseURL
-			if pc.BaseURL != "" {
-				baseURL = pc.BaseURL
-			}
-			providers[name] = openai.New(name, baseURL, pc.Headers, client)
-		case config.SystemOne:
-			var spec systemone.Spec // a custom provider: config requires its base_url
-			switch name {
-			case "typesafe":
-				spec = systemone.TypeSafe
-			case "subq":
-				spec = systemone.SubQ
-			}
-			if pc.BaseURL != "" {
-				spec.BaseURL = pc.BaseURL
-			}
-			providers[name] = systemone.New(name, spec, pc.Headers, client)
-		}
+// loadGateway returns a gateway on the config file at path, loaded and
+// checked. env resolves api_key_env and headers_env; nil refuses them. Every
+// error names path.
+func loadGateway(path string, env func(string) (string, bool)) (*gateway.Gateway, error) {
+	g := gateway.New(gateway.Options{Store: gateway.File(path), Env: env})
+	if err := g.Reload(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return providers
+	return g, nil
 }
