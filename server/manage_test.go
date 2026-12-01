@@ -203,9 +203,18 @@ func TestManagePutRefusedKeepsTheDocument(t *testing.T) {
 		t.Errorf("the other server got %d calls; a kept key must never reach it", other.calls())
 	}
 
-	r := m.call(t, http.MethodPut, "/v1/config", `{"listen": "0.0.0.0:7979"}`)
-	if typ, _, msg := r.configError(t); r.status != 422 || typ != "invalid_request" || !strings.Contains(msg, `unknown field "listen"`) {
-		t.Errorf("host field: status %d: %s", r.status, r.raw)
+	for name, c := range map[string]struct{ body, message string }{
+		"a host field":                     {`{"listen": "0.0.0.0:7979"}`, `unknown field "listen"`},
+		"a second document after one":      {`{} {"providers": {"typesafe": {"api_key": "k"}}}`, "after the document"},
+		"trailing text after the document": {`{"routing": []} x`, "after the document"},
+	} {
+		r := m.call(t, http.MethodPut, "/v1/config", c.body)
+		if typ, _, msg := r.configError(t); r.status != 422 || typ != "invalid_request" || !strings.Contains(msg, c.message) {
+			t.Errorf("%s: status %d: %s", name, r.status, r.raw)
+		}
+		if after := m.call(t, http.MethodGet, "/v1/config", ""); string(after.raw) != string(before.raw) {
+			t.Errorf("%s: the document changed to %s", name, after.raw)
+		}
 	}
 }
 

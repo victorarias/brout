@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -146,6 +147,10 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		manageError(w, http.StatusUnprocessableEntity, "invalid_request", "", fmt.Sprintf("the body is not a valid document: %v", err))
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		manageError(w, http.StatusUnprocessableEntity, "invalid_request", "", "the body has more after the document; send one JSON object")
 		return false
 	}
 	return true
