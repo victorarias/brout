@@ -205,6 +205,8 @@ func TestManagePutRefusedKeepsTheDocument(t *testing.T) {
 
 	for name, c := range map[string]struct{ body, message string }{
 		"a host field":                     {`{"listen": "0.0.0.0:7979"}`, `unknown field "listen"`},
+		"null":                             {`null`, "one JSON object"},
+		"an array":                         {`[]`, "one JSON object"},
 		"a second document after one":      {`{} {"providers": {"typesafe": {"api_key": "k"}}}`, "after the document"},
 		"trailing text after the document": {`{"routing": []} x`, "after the document"},
 	} {

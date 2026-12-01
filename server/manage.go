@@ -143,6 +143,12 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		manageError(w, derr.Status, derr.Type, "", derr.Message)
 		return false
 	}
+	// null decodes into any value with no error, so check for an object
+	// first: a body that is not one would apply as an empty document.
+	if b := bytes.TrimSpace(body); len(b) == 0 || b[0] != '{' {
+		manageError(w, http.StatusUnprocessableEntity, "invalid_request", "", "the body must be one JSON object")
+		return false
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -150,7 +156,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		manageError(w, http.StatusUnprocessableEntity, "invalid_request", "", "the body has more after the document; send one JSON object")
+		manageError(w, http.StatusUnprocessableEntity, "invalid_request", "", "the body has more after the document; it must be one JSON object")
 		return false
 	}
 	return true
