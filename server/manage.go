@@ -30,9 +30,10 @@ func (s *Server) manage() {
 // that is not a web page (D6, F9): the connection arrived on a loopback
 // address, which keeps out other machines; the Host header names a loopback
 // address or localhost, which keeps out a page that rebinds its own name to
-// 127.0.0.1; and a request with a body says Content-Type: application/json,
-// which a page cannot send to another origin without asking first. Any other
-// request answers 403 forbidden, naming the check.
+// 127.0.0.1; and a request other than GET says Content-Type:
+// application/json, which a page cannot send to another origin without asking
+// first, while it can post an empty form to any address. Any other request
+// answers 403 forbidden, naming the check.
 func local(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
@@ -48,9 +49,9 @@ func local(h http.HandlerFunc) http.Handler {
 			forbidden(w, fmt.Sprintf("the management API answers requests whose Host is a loopback address or localhost; this one names %q", r.Host))
 			return
 		}
-		if r.ContentLength != 0 {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-				forbidden(w, fmt.Sprintf("a management request with a body must say Content-Type: application/json; this one says %q", r.Header.Get("Content-Type")))
+				forbidden(w, fmt.Sprintf("a management request other than GET must say Content-Type: application/json; this one says %q", r.Header.Get("Content-Type")))
 				return
 			}
 		}

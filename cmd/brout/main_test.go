@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -250,13 +251,22 @@ base_url = "` + upstream.URL + `"
 		t.Fatalf("serve exited: %v", err)
 	}
 	url := "http://" + addr
+	_, port, _ := net.SplitHostPort(addr)
 	brout := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		err := run(context.Background(), append(args, "--config", path, "--url", url), &out, io.Discard, nil)
+		err := run(context.Background(), append(args, "--config", path), &out, io.Discard, nil)
 		return out.String(), err
 	}
+	// The commands call the config's listen. A listen on every address is
+	// called on loopback, which the management API answers.
+	edit := func(listen, rest string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("listen = \""+listen+"\"\n"+rest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	os.WriteFile(path, []byte("listen = \"127.0.0.1:0\"\nrouting = [\"typesafe/jev-latest\", \"wrong/jev-latest\"]\n"+providers), 0o600)
+	edit("0.0.0.0:"+port, "routing = [\"typesafe/jev-latest\", \"wrong/jev-latest\"]\n"+providers)
 	if out, err := brout("reload"); err != nil || out != "brout at "+url+" reloaded its config; routing typesafe/jev-latest, wrong/jev-latest\n" {
 		t.Errorf("reload: %q, %v", out, err)
 	}
@@ -270,14 +280,15 @@ base_url = "` + upstream.URL + `"
 		t.Errorf("models after reload: %s", models)
 	}
 
+	edit(":"+port, "routing = [\"typesafe/jev-latest\", \"wrong/jev-latest\"]\n"+providers)
 	if out, err := brout("test", "typesafe/jev-latest"); err != nil || !strings.HasPrefix(out, "typesafe/jev-latest answered in ") {
 		t.Errorf("test typesafe: %q, %v", out, err)
 	}
-	if _, err := brout("test", "wrong/jev-latest"); err == nil || !strings.Contains(err.Error(), "wrong/jev-latest answered 401: ") || !strings.Contains(err.Error(), "invalid API key") {
+	if _, err := brout("test", "wrong/jev-latest", "--url", url); err == nil || !strings.Contains(err.Error(), "wrong/jev-latest answered 401: ") || !strings.Contains(err.Error(), "invalid API key") {
 		t.Errorf("test wrong: %v", err)
 	}
 
-	os.WriteFile(path, []byte("routing = [\"gatewy/x\"]\n"+providers), 0o600)
+	edit(addr, "routing = [\"gatewy/x\"]\n"+providers)
 	if _, err := brout("reload"); err == nil || !strings.Contains(err.Error(), "answered 422: "+`routing entry "gatewy/x" names provider "gatewy"`) {
 		t.Errorf("refused reload: %v", err)
 	}

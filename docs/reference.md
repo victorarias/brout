@@ -6,7 +6,8 @@ The default config path is `$XDG_CONFIG_HOME/brout/config.toml`, or
 `~/.config/brout/config.toml` when `XDG_CONFIG_HOME` is unset. `serve`, `logs`,
 `logs show`, `replay`, `reload`, `test`, and `service install` accept
 `--config`. `replay`, `reload`, and `test` call the running `serve` at the
-config's `listen`, or at `--url`.
+config's `listen`, on 127.0.0.1 when `listen` names every address such as
+`0.0.0.0:7979`, or at `--url`.
 `service status` reads the config path from the installed plist.
 
 | Field | Default | Meaning |
@@ -200,10 +201,11 @@ and takes one attempt timeout at most.
 
 The management API has no token. A request answers 403 `forbidden`, naming
 the check, unless the connection arrived on a loopback address, the `Host`
-header names a loopback address or `localhost`, and a request with a body
-says `Content-Type: application/json`. The first check keeps out other
-machines. The second keeps out a web page that points its own name at
-127.0.0.1, and the third a page that posts a form. The decision API makes
+header names a loopback address or `localhost`, and a request other than
+`GET` says `Content-Type: application/json`, with or without a body. The
+first check keeps out other machines. The second keeps out a web page that
+points its own name at 127.0.0.1, and the third a page that posts a form,
+even an empty one to `/v1/config/reload`. The decision API makes
 none of these checks. Management requests are not written to the request log.
 
 ## Request log entry

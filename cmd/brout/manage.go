@@ -8,7 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/victorarias/brout/internal/config"
@@ -82,15 +84,13 @@ func manage(ctx context.Context, configPath, url, path string, body []byte, out 
 		if err != nil {
 			return "", err
 		}
-		url = "http://" + cfg.Listen
+		url = listenURL(cfg.Listen)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+path, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	req.Header.Set("Content-Type", "application/json") // the management API refuses a POST without it
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("the running brout serve at %s did not answer: %w", url, err)
@@ -113,4 +113,19 @@ func manage(ctx context.Context, configPath, url, path string, body []byte, out 
 		return "", fmt.Errorf("brout at %s answered with a body brout cannot read: %w", url, err)
 	}
 	return url, nil
+}
+
+// listenURL is the URL a client command calls for the config's listen. A
+// listen on every address, such as "0.0.0.0:7979" or ":7979", is called on
+// 127.0.0.1, because the management API answers only a Host that names
+// loopback.
+func listenURL(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "http://" + listen
+	}
+	if ip, err := netip.ParseAddr(host); host == "" || err == nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }

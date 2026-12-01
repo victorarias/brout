@@ -104,7 +104,7 @@ func replay(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return err
 	}
 	if *url == "" {
-		*url = "http://" + cfg.Listen
+		*url = listenURL(cfg.Listen)
 	}
 	e, err := requestlog.Find(cfg.Log.Dir, ids[0], stderr)
 	if err != nil {

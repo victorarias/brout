@@ -43,7 +43,6 @@ func newManaged(t *testing.T, g *gw.Gateway) managed {
 	return m
 }
 
-// call sends a management request with a JSON body, or none when body is "".
 // logged is how many requests reached the request log.
 func (m managed) logged() int {
 	m.mu.Lock()
@@ -51,10 +50,12 @@ func (m managed) logged() int {
 	return len(*m.done)
 }
 
+// call sends a request with body, which may be "", as brout reload and
+// brout test do: with Content-Type: application/json unless it is a GET.
 func (m managed) call(t *testing.T, method, path, body string) reply {
 	t.Helper()
 	req, _ := http.NewRequest(method, m.url+path, strings.NewReader(body))
-	if body != "" {
+	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return do(t, req)
@@ -296,13 +297,13 @@ func TestManageRefusesWhatAWebPageOrAnotherMachineSends(t *testing.T) {
 		{http.MethodPost, "/v1/config/reload", ""},
 	}
 	// serve hands the handler a request as net/http does for one that
-	// arrived on the local address local, with Host host, and with
-	// Content-Type contentType when it has a body.
+	// arrived on the local address local, with Host host and Content-Type
+	// contentType.
 	serve := func(method, path, body, local, host, contentType string) (status int, typ, message string) {
 		t.Helper()
 		req := httptest.NewRequest(method, "http://"+host+path, strings.NewReader(body))
 		req.Host = host
-		if body != "" && contentType != "" {
+		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
 		addr := net.Addr(net.TCPAddrFromAddrPort(netip.MustParseAddrPort(local)))
@@ -338,7 +339,8 @@ func TestManageRefusesWhatAWebPageOrAnotherMachineSends(t *testing.T) {
 		}
 	}
 	unchanged()
-	for _, rt := range routes[1:3] {
+	// An empty form posted by a page is the reload a page could send.
+	for _, rt := range routes[1:] {
 		for _, contentType := range []string{"", "text/plain", "application/x-www-form-urlencoded"} {
 			if status, typ, msg := serve(rt.method, rt.path, rt.body, "127.0.0.1:7979", "127.0.0.1:7979", contentType); status != 403 || typ != "forbidden" || !strings.Contains(msg, "Content-Type: application/json") {
 				t.Errorf("%s %s with Content-Type %q: status %d, %s: %s", rt.method, rt.path, contentType, status, typ, msg)

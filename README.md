@@ -264,8 +264,8 @@ drops the file's comments.
 
 The management API has no token. It answers only a request that arrived on a
 loopback address, whose `Host` header names a loopback address or
-`localhost`, and that says `Content-Type: application/json` when it has a
-body. These checks keep out other machines and web pages in your browser. Any
+`localhost`, and that says `Content-Type: application/json` unless it is a
+`GET`. These checks keep out other machines and web pages in your browser. Any
 program you run on the machine can change brout's providers, as it can read
 `config.toml`. See the [management API reference](docs/reference.md#management-api).
 
