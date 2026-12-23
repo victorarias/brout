@@ -1,0 +1,16 @@
+[package]
+name = "brout-cli"
+description = "The brout command"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "brout"
+path = "src/main.rs"
+
+[dependencies]
+brout = { path = "../brout" }
