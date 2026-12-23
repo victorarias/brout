@@ -122,10 +122,10 @@ impl Gateway {
     /// A gateway with an empty document, which answers an auto request with
     /// no_model_fits. Call reload to load the store's document.
     ///
-    /// With no client in options it makes one, which panics when the system's
-    /// TLS cannot start, as [`reqwest::Client::new`] does.
+    /// With no client in options it takes [`provider::client`]'s, and panics when that
+    /// fails: a proxy setting is not a URL, or TLS cannot start.
     pub fn new(options: Options) -> Gateway {
-        let client = options.client.unwrap_or_else(|| reqwest::Client::builder().user_agent("brout").build().expect("the system's TLS starts"));
+        let client = options.client.unwrap_or_else(|| provider::client().expect("the proxy settings are good and TLS starts"));
         let clock = options.clock.unwrap_or_else(|| Arc::new(RealClock));
         let router = Router::new(BTreeMap::new(), Vec::new(), DEFAULT_ATTEMPT_TIMEOUT, clock.clone());
         let empty = Snapshot { doc: Config::default(), router: Arc::new(router) };

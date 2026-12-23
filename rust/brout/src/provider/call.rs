@@ -5,7 +5,7 @@ use std::error::Error as _;
 
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, TRAILER, TRANSFER_ENCODING};
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, NoProxy, Proxy, Response, Url};
 use tokio_util::sync::CancellationToken;
 
 use super::{Error, Headers, unavailable};
@@ -15,6 +15,22 @@ use crate::golang::quote;
 /// A tripwire on how much of a provider's error body brout reads. Error bodies
 /// seen from TypeSafe are under 300 bytes, and OpenAI's under 400.
 const ERROR_BODY_LIMIT: usize = 1 << 20;
+
+/// The client of a program that has none of its own. It is Go's default client in
+/// what a caller can see: HTTPS_PROXY, HTTP_PROXY and NO_PROXY choose a proxy, and
+/// a call to this machine never takes one.
+pub fn client() -> Result<Client, String> {
+    let env = |name: &str| [name.to_string(), name.to_lowercase()].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+    let direct = format!("localhost,127.0.0.0/8,::1,{}", env("NO_PROXY").unwrap_or_default());
+    let mut builder = Client::builder().user_agent("brout").no_proxy();
+    for (name, proxy) in [("HTTP_PROXY", Proxy::http as fn(String) -> reqwest::Result<Proxy>), ("HTTPS_PROXY", Proxy::https)] {
+        if let Some(url) = env(name) {
+            let proxy = proxy(url).map_err(|err| format!("{name}: {}", cause(&err)))?;
+            builder = builder.proxy(proxy.no_proxy(NoProxy::from_string(&direct)));
+        }
+    }
+    builder.build().map_err(|err| cause(&err))
+}
 
 /// Where an adapter's calls go, and what they carry.
 pub struct Endpoint {
@@ -90,7 +106,7 @@ fn header_map(headers: &Headers) -> Result<HeaderMap, String> {
 }
 
 /// What stopped a request: reqwest's own text names only the step.
-fn cause(err: &reqwest::Error) -> String {
+pub fn cause(err: &reqwest::Error) -> String {
     let mut parts = Vec::new();
     let mut at = err.source();
     while let Some(err) = at {

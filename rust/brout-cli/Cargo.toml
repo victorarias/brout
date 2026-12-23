@@ -14,3 +14,16 @@ path = "src/main.rs"
 
 [dependencies]
 brout = { path = "../brout" }
+bytes = "1.12"
+http = "1.6"
+quick-xml = "0.41"
+reqwest = { version = "0.13.5", default-features = false }
+rustix = { version = "1.1", features = ["process"] }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1.55", features = ["macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1.55", features = ["io-util"] }

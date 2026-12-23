@@ -40,7 +40,7 @@ func exchangeCases() []exchange {
 
 	post("recorded TypeSafe", decisionBody("ts/jev-latest", recordedState, questionsBody), ok)
 	post("recorded OpenAI", decisionBody("oa/gpt-6-luna", recordedState, questionsBody), okOpenAI)
-	post("recorded OpenAI, object state", decisionBody("oa/gpt-6-luna", "{ \"review\": \"<b>&\u2028\\\u2028\", \"n\": 1.50 }", questionsBody), okOpenAI)
+	post("recorded OpenAI, object state", decisionBody("oa/gpt-6-luna", "{ \"review\": \"<b>&\u2028\\u2028\", \"n\": 1.50 }", questionsBody), okOpenAI)
 
 	// Requests brout reads or refuses.
 	for i, body := range []string{

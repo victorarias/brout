@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 pub use body::BODY_LIMIT;
+pub use manage::split_host_port;
 
 use crate::BoxFuture;
 use crate::decision::{self, Encode, Error, Request, encode, parse};
@@ -83,6 +84,9 @@ pub struct Exchange {
     pub replay_of: String,
 }
 
+/// Takes one line of text for a person, without its newline.
+pub type PrintLine = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Configures a [`Server`].
 #[derive(Clone)]
 pub struct Options {
@@ -93,7 +97,7 @@ pub struct Options {
     /// The clock for request ids and durations.
     pub now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     /// Receives each failover line, without its newline.
-    pub failover: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub failover: Option<PrintLine>,
     /// Receives every request to POST /v1/systemone. The response waits for it.
     pub finish: Option<Arc<dyn Fn(Exchange) -> BoxFuture<'static, ()> + Send + Sync>>,
 }

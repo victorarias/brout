@@ -8,7 +8,7 @@ use super::config::{Config, Host, parse_toml};
 use super::toml;
 use super::{Error, Store};
 use crate::BoxFuture;
-use crate::golang::{path_error, quote};
+use crate::golang::{path_error, quote, read_error};
 
 /// The store brout serve uses: the config.toml at path. load reads the document
 /// from it and refuses true in place of a secret, because a file must hold the
@@ -48,7 +48,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + S
 
 /// Reads the document of the config.toml at path, as [`file`]'s store does.
 fn load(path: &Path) -> Result<Config, Error> {
-    let data = fs::read(path).map_err(|err| path_error("open", path, &err))?;
+    let data = fs::read(path).map_err(|err| read_error(path, &err))?;
     let (doc, _) = parse_toml(&data)?;
     let kept = |source: String| {
         let message = format!("{source} is true, which keeps a stored secret; a config file must hold the secret itself");
@@ -112,7 +112,7 @@ fn create_beside(path: &Path) -> Result<(PathBuf, fs::File), Error> {
 fn host_fields(path: &Path) -> Result<(String, String), Error> {
     let data = match fs::read(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
-        read => read.map_err(|err| path_error("open", path, &err))?,
+        read => read.map_err(|err| read_error(path, &err))?,
     };
     let host = Host::parse(&data)?;
     let head = host.listen.map(|listen| format!("listen = {}\n", toml::string(&listen)));

@@ -32,7 +32,7 @@ pub fn serves(method: &str, path: &[&str]) -> bool {
 /// naming the check.
 pub fn local(head: &http::request::Parts, arrived_on: Option<SocketAddr>, host: &str) -> Result<(), Response> {
     if !arrived_on.is_some_and(|addr| loopback(addr.ip())) {
-        let at = arrived_on.map_or("an unknown address".into(), |addr| addr.to_string());
+        let at = arrived_on.map_or("an unknown address".into(), |addr| SocketAddr::new(addr.ip().to_canonical(), addr.port()).to_string());
         return Err(forbidden(format!("the management API answers connections to a loopback address; this one arrived on {at}")));
     }
     if !loopback_host(host) {

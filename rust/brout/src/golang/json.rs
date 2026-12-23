@@ -700,6 +700,52 @@ pub fn compacted(value: Value<'_>) -> String {
     text(&out)
 }
 
+/// The text of a value over several lines, as json.Indent makes it with two
+/// spaces a level.
+pub fn indented(value: Value<'_>) -> String {
+    fn line(out: &mut String, depth: usize) {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    }
+    let compact = compacted(value);
+    let (mut out, mut depth, mut string, mut escaped, mut opened) = (String::new(), 0, false, false, false);
+    for c in compact.chars() {
+        if string {
+            out.push(c);
+            string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            continue;
+        }
+        let empty = std::mem::replace(&mut opened, matches!(c, '{' | '[')) && matches!(c, '}' | ']');
+        if out.ends_with(['{', '[']) && !empty && depth > 0 {
+            line(&mut out, depth);
+        }
+        match c {
+            '{' | '[' => {
+                depth += 1;
+                out.push(c);
+            }
+            '}' | ']' => {
+                depth -= 1;
+                if !empty {
+                    line(&mut out, depth);
+                }
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c => {
+                string = c == '"';
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 /// Copies a checked value without the space in it. html is None to keep every
 /// string as it is, or whether to escape &, < and > beside the two line
 /// separators that JavaScript does not take.

@@ -4,6 +4,8 @@ mod call;
 pub mod openai;
 pub mod systemone;
 
+pub use call::{cause, client};
+
 use std::collections::BTreeMap;
 
 use tokio_util::sync::CancellationToken;

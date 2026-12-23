@@ -189,6 +189,13 @@ pub fn path_error(op: &str, path: &std::path::Path, err: &std::io::Error) -> Str
     format!("{op} {}: {}", path.display(), os_error(err))
 }
 
+/// The text of a failed read of a whole file. A directory opens, and fails to
+/// read.
+pub fn read_error(path: &std::path::Path, err: &std::io::Error) -> String {
+    let op = if err.kind() == std::io::ErrorKind::IsADirectory { "read" } else { "open" };
+    path_error(op, path, err)
+}
+
 /// The system's own words for err, which Go starts with a small letter.
 pub fn os_error(err: &std::io::Error) -> String {
     let text = err.to_string();
