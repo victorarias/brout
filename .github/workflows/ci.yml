@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    # rust-port: until the port is on main, so that its macOS tests run.
-    branches: [main, rust-port]
+    branches: [main]
 
 permissions:
   contents: read
