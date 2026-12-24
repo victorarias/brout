@@ -21,3 +21,21 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: rust
+      - run: cargo test --workspace --no-fail-fast
+        working-directory: rust
+      - run: cargo build
+        working-directory: rust
+      - run: go build -o "$RUNNER_TEMP/brout" ./cmd/brout
+      - run: go run ./internal/rustcases compare "$RUNNER_TEMP/brout" rust/target/debug/brout

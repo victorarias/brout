@@ -492,6 +492,10 @@ go test ./...
 goreleaser release --snapshot --clean
 ```
 
+[rust/README.md](https://github.com/victorarias/brout/blob/main/rust/README.md) describes the Rust copy of brout,
+which is not released. When you change what brout answers, write its test data
+again with `go run ./internal/rustcases write`.
+
 The [GoReleaser config](https://github.com/victorarias/brout/blob/main/.goreleaser.yaml) builds macOS and Linux binaries for
 amd64 and arm64. A snapshot stays in `dist/` and publishes nothing. A local
 snapshot leaves the macOS binaries unsigned, because

@@ -1,0 +1,13 @@
+routing = ["ts/jev-latest", "oa/gpt-6-luna"]
+[providers.ts]
+protocol = "systemone"
+base_url = "http://upstream/"
+api_key = "key-ts"
+headers = { x-team = " team " }
+[providers.oa]
+protocol = "openai"
+base_url = "http://upstream/gw"
+headers = { x-api-key = "key-oa" }
+[providers.subq]
+base_url = "http://upstream/subq"
+api_key = "key-subq"
