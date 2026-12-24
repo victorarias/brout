@@ -1,7 +1,7 @@
 //! brout serve: the gateway on a listener of its own.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,15 +9,16 @@ use std::time::Duration;
 use brout::gateway::{self, DEFAULT_ATTEMPT_TIMEOUT, Env, Gateway};
 use brout::golang::os_error;
 use brout::provider;
-use brout::server::{Life, Options, Server};
+use brout::server::{Life, Options, Server, split_host_port};
 use brout_cli::requestlog;
+use rustix::io::Errno;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::flags::Flags;
-use crate::{config, print};
+use crate::{complain, config, print};
 
 pub async fn serve(ctx: &CancellationToken, args: &[String]) -> Result<(), String> {
     let mut flags = Flags::new("serve");
@@ -28,15 +29,15 @@ pub async fn serve(ctx: &CancellationToken, args: &[String]) -> Result<(), Strin
 
     let mut options = Options::new(gateway.clone());
     options.manage = Some(gateway.clone());
-    options.failover = Some(Arc::new(|line| eprintln!("{line}")));
+    options.failover = Some(Arc::new(|line| complain(&format!("{line}\n"))));
     if config.log.enabled {
-        let log = requestlog::Writer::new(config.log.dir.clone(), Box::new(|line| eprintln!("{line}")));
+        let log = requestlog::Writer::new(config.log.dir.clone(), Box::new(|line| complain(&format!("{line}\n"))));
         options.finish = Some(Arc::new(move |exchange| log.finish(exchange)));
     }
     let server = Arc::new(Server::new(options));
-    let failed = |err: io::Error| format!("listen on {} (config listen): listen tcp {}: {}", config.listen, config.listen, os_error(&err));
+    let failed = |err: String| format!("listen on {} (config listen): listen {err}", config.listen);
     let listener = listen(&config.listen).await.map_err(failed)?;
-    print(&format!("brout listening on http://{}\n", listener.local_addr().map_err(failed)?));
+    print(&format!("brout listening on http://{}\n", listener.local_addr().map_err(|err| failed(os_error(&err)))?));
     if config.log.enabled {
         print(&format!("brout logging requests to {}\n", config.log.dir.display()));
     }
@@ -75,20 +76,33 @@ pub async fn load_gateway(path: &Path, env: Option<Env>) -> Result<Gateway, Stri
 }
 
 /// Listens on host:port as Go does: no host, or an address that stands for every
-/// one, is every address of this machine, IPv4 and IPv6.
-async fn listen(address: &str) -> io::Result<TcpListener> {
-    let (host, port) = address.rsplit_once(':').ok_or_else(|| io::Error::other("missing port in address"))?;
-    let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+/// one, is every address of this machine, IPv4 and IPv6. A name is its first IPv4
+/// address, or its first address when it has no IPv4.
+async fn listen(address: &str) -> Result<TcpListener, String> {
+    let Some((host, port)) = split_host_port(address) else {
+        let wrong = if address.contains(':') { "too many colons" } else { "missing port" };
+        return Err(format!("tcp: address {address}: {wrong} in address"));
+    };
+    let Ok(port) = (if port.is_empty() { "0" } else { port }).parse::<u16>() else {
+        return Err(format!("tcp: lookup tcp/{port}: unknown port"));
+    };
+    let bind = async |address: SocketAddr| TcpListener::bind(address).await.map_err(|err| (address, err));
     let every = host.is_empty() || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified());
-    if !every {
-        return TcpListener::bind(address).await;
-    }
-    let port = port.parse::<u16>().map_err(io::Error::other)?;
-    match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await {
-        // A machine with no IPv6.
-        Err(err) if matches!(err.kind(), io::ErrorKind::Unsupported | io::ErrorKind::AddrNotAvailable) => TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await,
-        bound => bound,
-    }
+    let bound = if every {
+        match bind((Ipv6Addr::UNSPECIFIED, port).into()).await {
+            // A machine with no IPv6.
+            Err((_, err)) if matches!(Errno::from_io_error(&err), Some(Errno::AFNOSUPPORT | Errno::ADDRNOTAVAIL)) => bind((Ipv4Addr::UNSPECIFIED, port).into()).await,
+            bound => bound,
+        }
+    } else {
+        let found: Vec<SocketAddr> = match tokio::net::lookup_host((host, port)).await {
+            Ok(found) => found.collect(),
+            Err(err) => return Err(format!("tcp: lookup {host}: {}", os_error(&err))),
+        };
+        let first = found.iter().find(|address| address.is_ipv4()).or(found.first());
+        bind(*first.ok_or_else(|| format!("tcp: lookup {host}: no such host"))?).await
+    };
+    bound.map_err(|(address, err)| format!("tcp {address}: bind: {}", os_error(&err)))
 }
 
 /// Serves each connection in a task on connections. It returns only an error that
@@ -102,7 +116,7 @@ async fn accept(listener: &TcpListener, server: &Arc<Server>, life: &Life, conne
                 // Out of files, most often: wait for connections to end, as Go's
                 // server does, from 5 ms to 1 s.
                 delay = (delay * 2).clamp(Duration::from_millis(5), Duration::from_secs(1));
-                eprintln!("accept error: {}; retrying in {delay:?}", os_error(&err));
+                complain(&format!("accept error: {}; retrying in {delay:?}\n", os_error(&err)));
                 tokio::time::sleep(delay).await;
                 continue;
             }
@@ -117,7 +131,7 @@ async fn accept(listener: &TcpListener, server: &Arc<Server>, life: &Life, conne
 
 /// Sets up a connection as Go's net does, so a caller whose machine vanished does
 /// not hold one forever: 9 probes, 15 s apart.
-fn configure(stream: &TcpStream) -> io::Result<std::net::SocketAddr> {
+fn configure(stream: &TcpStream) -> io::Result<SocketAddr> {
     let every = Duration::from_secs(15);
     stream.set_nodelay(true)?;
     SockRef::from(stream).set_tcp_keepalive(&TcpKeepalive::new().with_time(every).with_interval(every).with_retries(9))?;
@@ -126,7 +140,5 @@ fn configure(stream: &TcpStream) -> io::Result<std::net::SocketAddr> {
 
 /// Whether accept can work again after this error.
 fn passes(err: &io::Error) -> bool {
-    const ENFILE: i32 = 23;
-    const EMFILE: i32 = 24;
-    matches!(err.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted) || matches!(err.raw_os_error(), Some(ENFILE | EMFILE))
+    matches!(Errno::from_io_error(err), Some(Errno::CONNABORTED | Errno::CONNRESET | Errno::INTR | Errno::NFILE | Errno::MFILE))
 }

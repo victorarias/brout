@@ -68,6 +68,7 @@ var changing = []struct {
 	{regexp.MustCompile(`"duration_ms":( ?)\d+`), `"duration_ms":${1}0`},
 	{regexp.MustCompile(`\b\d+ms( *)`), "0ms "},
 	{regexp.MustCompile(`127\.0\.0\.1:\d+`), "127.0.0.1:7979"},
+	{regexp.MustCompile(`failed to parse Location header .*?("}}|","duration_ms")`), "(why)$1"},
 	{regexp.MustCompile(`(Post \\*"[^"]*": )[^;"\n]+`), "${1}(why)"},
 }
 
@@ -172,9 +173,7 @@ func (c *comparison) exchanges(dir string, u *upstream) error {
 			if err != nil {
 				return err
 			}
-			u.mu.Lock()
-			u.answer = func([]byte) answer { return e.Upstream }
-			u.mu.Unlock()
+			u.serve(e)
 			got, err := raw(s.addr, e.Method, e.Target, e.Headers, bytes.ReplaceAll(e.Body, []byte(upstreamURL), []byte(u.URL)))
 			if err != nil {
 				return fmt.Errorf("%s: %w", e.Name, err)
@@ -188,7 +187,7 @@ func (c *comparison) exchanges(dir string, u *upstream) error {
 			if data, _ := os.ReadFile(config); true {
 				says[j] += "  config " + strings.ReplaceAll(string(data), home, "HOME")
 			}
-			says[j] = strings.ReplaceAll(says[j], u.URL, upstreamURL)
+			says[j] = strings.NewReplacer(u.URL, upstreamURL, u.otherURL(), otherURL).Replace(says[j])
 			os.RemoveAll(home)
 		}
 		c.check(e.Name, says[0], says[1])
@@ -227,7 +226,7 @@ func (c *comparison) commands(dir string, u *upstream) error {
 	}
 	for name, text := range map[string]string{
 		"nokey.toml": "[providers.typesafe]\napi_key_env = \"UNSET\"\n", "unknown.toml": "retries = 3\n[a.\"b c\"]\nd = 1\n", "types.toml": "listen = 3\n", "routing.toml": "routing = [\"x\"]\n",
-		"taken.toml": "listen = \"256.0.0.1:x\"\n", "port.toml": "listen = \"127.0.0.1\"\n", "home.toml": "[log]\ndir = \"~/logs\"\n", "nolog.toml": "[log]\ndir = \"~/none\"\n", "empty.toml": "",
+		"taken.toml": "listen = \"256.0.0.1:x\"\n", "denied.toml": "listen = \"127.0.0.1:1\"\n", "port.toml": "listen = \"127.0.0.1\"\n", "colons.toml": "listen = \"::1:0\"\n", "slashes.toml": "[log]\ndir = \"~//logs\"\n", "home.toml": "[log]\ndir = \"~/logs\"\n", "nolog.toml": "[log]\ndir = \"~/none\"\n", "empty.toml": "",
 	} {
 		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
 			return err
@@ -236,6 +235,7 @@ func (c *comparison) commands(dir string, u *upstream) error {
 	for _, line := range []string{
 		"", "version", "version x", "help", "-h", "--help", "bogus", "Serve", "serve -x", "serve --x=1", "serve --config", "serve -h", "serve --help", "serve ---config x", "serve -=x", "serve --config=HOME/missing.toml", "serve --config HOME",
 		"serve --config HOME/nokey.toml", "serve --config HOME/unknown.toml", "serve --config HOME/types.toml", "serve --config HOME/routing.toml",
+		"serve --config HOME/taken.toml", "serve --config HOME/denied.toml", "serve --config HOME/port.toml", "serve --config HOME/colons.toml", "logs --config HOME/slashes.toml", "logs --limit 99999999999999999999",
 		"logs", "logs --config HOME/config.toml", "logs --config HOME/home.toml", "logs --config HOME/nolog.toml", "logs --config HOME/empty.toml", "logs --config HOME/unknown.toml", "logs --config HOME/nokey.toml", "logs x --config CONFIG", "logs --config CONFIG x",
 		"logs --config CONFIG --limit 2", "logs -limit=1 -config CONFIG", "logs --limit 0 --config CONFIG", "logs --limit -1 --config CONFIG", "logs --limit x --config CONFIG", "logs --limit= --config CONFIG", "logs --limit", "logs -h",
 		"logs show", "logs show --config CONFIG", "logs show x --config CONFIG", "logs show a b --config CONFIG", "logs show 20261024-000000-aaaaaa --config CONFIG", "logs show --config CONFIG 20261025-153012-aaaaaa", "logs show --config CONFIG -- 20261025-153014-cccccc",
@@ -326,6 +326,7 @@ func converse(dir, client, server string, u *upstream) ([]string, error) {
 	say("test", "ts/jev-latest")
 	say("test", "none/x")
 	say("reload")
+	say("reload", "--url", "http://"+s.addr+"/")
 	answers(func(body []byte) answer {
 		if bytes.Contains(body, []byte("jev")) {
 			return answer{Status: 529, Body: text(`{"detail":"overloaded"}`)}

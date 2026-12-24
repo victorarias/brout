@@ -36,14 +36,20 @@ func (t text) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"base64": base64.StdEncoding.EncodeToString(t)})
 }
 
-// upstreamURL stands for the fake provider's address in configs and answers.
-const upstreamURL = "http://upstream"
+// upstreamURL stands for the fake provider's address in configs and answers, and
+// otherURL for the same provider under the name localhost.
+const (
+	upstreamURL = "http://upstream"
+	otherURL    = "http://other"
+)
 
 // exchange is one HTTP request to a brout that serves casesConfig, and all that
-// can be seen of its answer. The provider answers every call with Upstream.
+// can be seen of its answer. The provider answers every call with Upstream, or
+// every call after the first with Then.
 type exchange struct {
 	Name     string      `json:"name"`
 	Upstream answer      `json:"upstream"`
+	Then     *answer     `json:"then,omitempty"`
 	Method   string      `json:"method"`
 	Target   string      `json:"target"`
 	Headers  [][2]string `json:"headers"`
@@ -96,10 +102,28 @@ func newUpstream() *upstream {
 			}
 			return
 		}
+		for name, value := range a.Headers {
+			value = strings.ReplaceAll(value, upstreamURL, u.URL)
+			w.Header().Set(name, strings.ReplaceAll(value, otherURL, u.otherURL()))
+		}
 		w.WriteHeader(a.Status)
 		w.Write(a.Body)
 	}))
 	return u
+}
+
+func (u *upstream) otherURL() string { return strings.Replace(u.URL, "127.0.0.1", "localhost", 1) }
+
+// serve makes the provider answer as e says.
+func (u *upstream) serve(e exchange) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.answer = func([]byte) answer {
+		if e.Then != nil && len(u.sent) > 1 {
+			return *e.Then
+		}
+		return e.Upstream
+	}
 }
 
 func (u *upstream) take() []sent {
@@ -160,7 +184,10 @@ var durations = regexp.MustCompile(`"duration_ms":\d+`)
 
 func (e *exchange) run(u *upstream) error {
 	in := func(s string) string { return strings.ReplaceAll(s, upstreamURL, u.URL) }
-	out := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(u.URL), []byte(upstreamURL)) }
+	out := func(b []byte) []byte {
+		b = bytes.ReplaceAll(b, []byte(u.otherURL()), []byte(otherURL))
+		return bytes.ReplaceAll(b, []byte(u.URL), []byte(upstreamURL))
+	}
 	doc, _, err := gateway.ParseTOML([]byte(in(casesConfig)))
 	if err != nil {
 		return fmt.Errorf("%s: %w", e.Name, err)
@@ -169,9 +196,7 @@ func (e *exchange) run(u *upstream) error {
 	if err := g.Apply(doc); err != nil {
 		return fmt.Errorf("%s: %w", e.Name, err)
 	}
-	u.mu.Lock()
-	u.answer = func([]byte) answer { return e.Upstream }
-	u.mu.Unlock()
+	u.serve(*e)
 	hs := httptest.NewServer(server.New(server.Options{Router: g, Manage: g}))
 	defer hs.Close()
 	got, err := raw(strings.TrimPrefix(hs.URL, "http://"), e.Method, e.Target, e.Headers, []byte(in(string(e.Body))))
@@ -247,6 +272,38 @@ type values struct {
 	Headers   [][2]string `json:"headers"`
 	Floats    [][2]string `json:"floats"` // the bits in hexadecimal, and the JSON
 	Durations []duration  `json:"durations"`
+	NoProxy   string      `json:"no_proxy"`
+	Direct    [][2]string `json:"direct"` // a URL, and whether NoProxy keeps the proxy out of it
+}
+
+// noProxy has an entry of each kind that NO_PROXY takes.
+const noProxy = "192.0.2.1:80, *.star.test,.dot.test,plain.test,port.test:8080,10.0.0.0/8,[2001:db8::1]:443,2001:db8:1::/48,192.0.2.7,::ffff:192.0.2.9,UPPER.test,,:80,[::5],0.0.0.0/33"
+
+// direct asks Go which calls take a proxy. Go reads the environment once, so this
+// runs before anything calls a server.
+func direct() ([][2]string, error) {
+	for name, value := range map[string]string{"HTTP_PROXY": "http://proxy.test", "HTTPS_PROXY": "http://proxy.test", "NO_PROXY": noProxy} {
+		if err := os.Setenv(name, value); err != nil {
+			return nil, err
+		}
+		defer os.Unsetenv(name)
+	}
+	var out [][2]string
+	for _, url := range []string{
+		"http://192.0.2.1", "https://192.0.2.1", "http://192.0.2.1:81", "http://star.test", "http://a.star.test", "http://a.b.star.test", "http://dot.test", "http://a.dot.test", "http://plain.test", "http://a.plain.test", "http://xplain.test", "http://port.test", "http://port.test:8080", "http://a.port.test:8080",
+		"http://10.1.2.3", "http://11.1.2.3", "https://[2001:db8::1]", "http://[2001:db8::1]", "http://[2001:db8:1::5]", "http://[2001:db8:2::5]", "http://192.0.2.7:99", "http://192.0.2.9", "http://upper.test", "http://UPPER.test", "http://[::5]", "http://localhost:1", "http://127.9.9.9", "http://[::1]", "http://a.localhost", "http://1.2.3.4", "http://plain.test.",
+	} {
+		req, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		proxy, err := http.ProxyFromEnvironment(req)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, [2]string{url, strconv.FormatBool(proxy == nil)})
+	}
+	return out, nil
 }
 
 type duration struct {
@@ -257,7 +314,7 @@ type duration struct {
 }
 
 func libraryValues() values {
-	var v values
+	v := values{NoProxy: noProxy}
 	for _, s := range []string{"", "plain", "a \"b\" \\c", "tab\tline\nreturn\r\a\b\f\v", "\x00\x1f\x7f", "é 日本 🙂", "e\u0301", "\u0301", "\u00a0\u200b\u2028\ufeff\ufffd", "\U000e0001"} {
 		v.Quote = append(v.Quote, [2]string{s, strconv.Quote(s)})
 	}
@@ -302,6 +359,11 @@ func printable() []byte {
 // generate returns the files of the port that this Go code writes, by their
 // path in rust/.
 func generate() (map[string][]byte, error) {
+	values := libraryValues()
+	var err error
+	if values.Direct, err = direct(); err != nil {
+		return nil, err
+	}
 	u := newUpstream()
 	defer u.Close()
 	exchanges := exchangeCases()
@@ -322,7 +384,7 @@ func generate() (map[string][]byte, error) {
 		}
 	}
 	files := map[string][]byte{"testdata/config.toml": []byte(casesConfig), "brout/src/golang/printable.rs": printable()}
-	for name, v := range map[string]any{"testdata/exchanges.json": exchanges, "testdata/documents.json": documents, "testdata/values.json": libraryValues()} {
+	for name, v := range map[string]any{"testdata/exchanges.json": exchanges, "testdata/documents.json": documents, "testdata/values.json": values} {
 		if files[name], err = lines(v); err != nil {
 			return nil, err
 		}

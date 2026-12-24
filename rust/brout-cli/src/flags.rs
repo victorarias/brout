@@ -1,9 +1,12 @@
 //! Command-line flags as Go's package flag reads them: -name value, --name value
 //! or -name=value, before or after the other arguments.
 
+use std::num::IntErrorKind;
 use std::path::PathBuf;
 
 use brout::golang::quote;
+
+use crate::complain;
 
 /// The flags of one command.
 pub struct Flags {
@@ -74,7 +77,7 @@ impl Flags {
             };
             let Some(i) = self.flags.iter().position(|flag| flag.name == name) else {
                 if matches!(name, "help" | "h") {
-                    eprint!("{}", self.usage());
+                    complain(&self.usage());
                     return Err("flag: help requested".into());
                 }
                 return Err(self.wrong(format!("flag provided but not defined: -{name}")));
@@ -87,8 +90,11 @@ impl Flags {
                 }
                 (None, []) => return Err(self.wrong(format!("flag needs an argument: -{name}"))),
             };
-            if self.flags[i].int && value.parse::<i64>().is_err() {
-                return Err(self.wrong(format!("invalid value {} for flag -{name}: parse error", quote(value))));
+            if self.flags[i].int
+                && let Err(err) = value.parse::<i64>()
+            {
+                let why = if matches!(err.kind(), IntErrorKind::PosOverflow | IntErrorKind::NegOverflow) { "value out of range" } else { "parse error" };
+                return Err(self.wrong(format!("invalid value {} for flag -{name}: {why}", quote(value))));
             }
             self.flags[i].value = value.into();
         }
@@ -107,7 +113,7 @@ impl Flags {
     }
 
     fn wrong(&self, message: String) -> String {
-        eprint!("{message}\n{}", self.usage());
+        complain(&format!("{message}\n{}", self.usage()));
         message
     }
 

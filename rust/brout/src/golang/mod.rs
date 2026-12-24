@@ -4,6 +4,7 @@
 
 pub mod json;
 mod printable;
+pub mod proxy;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

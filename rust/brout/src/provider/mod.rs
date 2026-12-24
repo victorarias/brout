@@ -4,7 +4,7 @@ mod call;
 pub mod openai;
 pub mod systemone;
 
-pub use call::{cause, client};
+pub use call::{cause, client, post};
 
 use std::collections::BTreeMap;
 

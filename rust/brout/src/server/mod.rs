@@ -13,6 +13,7 @@ mod route;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -133,6 +134,10 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("brout-request-id");
 const REPLAY_OF: HeaderName = HeaderName::from_static("brout-replay-of");
 const JSON: HeaderValue = HeaderValue::from_static("application/json");
 
+/// How long a stopping server waits for the first request of a new connection, as
+/// Go's Shutdown does.
+const FIRST_REQUEST: Duration = Duration::from_secs(5);
+
 impl Server {
     /// Serves POST /v1/systemone, GET /v1/models, the management API when options
     /// has a gateway for it, and an error body for every other path. Every answer
@@ -148,7 +153,9 @@ impl Server {
     /// goes away the request is cancelled, not dropped, so it still finishes and
     /// reaches the request log, with status 499.
     pub async fn serve(self: Arc<Self>, stream: impl AsyncRead + AsyncWrite + Unpin, local: SocketAddr, life: Life) {
+        let (opened, asked) = (tokio::time::Instant::now(), AtomicBool::new(false));
         let service = hyper::service::service_fn(|request: http::Request<hyper::body::Incoming>| {
+            asked.store(true, Ordering::Relaxed);
             let (server, ctx) = (self.clone(), life.ended.child_token());
             // hyper drops this future when the caller goes away.
             let gone = ctx.clone().drop_guard();
@@ -171,8 +178,15 @@ impl Server {
             () = life.stopping.cancelled() => connection.as_mut().graceful_shutdown(),
             () = life.ended.cancelled() => return,
         }
+        let silent = async {
+            tokio::time::sleep_until(opened + FIRST_REQUEST).await;
+            if asked.load(Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
             _ = connection => {}
+            () = silent => {}
             () = life.ended.cancelled() => {}
         }
     }

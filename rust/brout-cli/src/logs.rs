@@ -11,10 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::flags::Flags;
 use crate::manage::{listen_url, post};
-use crate::{config, print};
+use crate::{complain, config, print, write_out};
 
 fn warn(line: &str) {
-    eprintln!("{line}");
+    complain(&format!("{line}\n"));
 }
 
 /// Lists the newest entries of the request log.
@@ -38,8 +38,7 @@ pub fn logs(args: &[String]) -> Result<(), String> {
         }
         [e.id, e.time, e.model.unwrap_or("-".into()), e.status.to_string(), format!("{}ms", e.duration_ms), questions]
     });
-    print(&table([header].into_iter().chain(rows).collect()));
-    Ok(())
+    write_out(&table([header].into_iter().chain(rows).collect()))
 }
 
 /// Lays rows out in columns, two spaces apart.
@@ -66,8 +65,7 @@ pub fn show(args: &[String]) -> Result<(), String> {
     let [id] = ids.as_slice() else { return Err("usage: brout logs show <id>".into()) };
     let config = config::load_client(&flags.config())?;
     let entry = requestlog::find(&config.log.dir, id, &warn)?;
-    print(&format!("{}\n", json::indented(json::unmarshal(&entry.raw)?)));
-    Ok(())
+    write_out(&format!("{}\n", json::indented(json::unmarshal(&entry.raw)?)))
 }
 
 /// Sends a logged request through the running server, which routes and logs it like

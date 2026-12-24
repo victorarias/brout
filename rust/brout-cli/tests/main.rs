@@ -95,6 +95,28 @@ async fn serve_finishes_what_is_in_flight() {
     assert_eq!(tokio::task::block_in_place(|| s.wait()), "");
 }
 
+/// A name that has an IPv4 address is that address, whatever else it has.
+#[test]
+fn serve_listens_on_ipv4_for_a_name() {
+    let home = Home::new();
+    let s = serve(&home.config("config.toml", "listen = \"localhost:0\"\n[log]\nenabled = false\n"), &[]);
+    assert!(s.address.starts_with("127.0.0.1:"), "{}", s.address);
+    s.stop();
+}
+
+/// A full disk takes the lines brout prints, not the answers.
+#[cfg(target_os = "linux")] // for its /dev/full
+#[tokio::test]
+async fn serve_answers_with_nowhere_to_print() {
+    let upstream = provider(|_| answer(529, r#"{"detail":"overloaded"}"#)).await;
+    let home = Home::new();
+    let config = format!("listen = \"127.0.0.1:0\"\nrouting = [\"typesafe/jev-latest\"]\n[providers.typesafe]\napi_key = \"k\"\nbase_url = \"{}\"\n[log]\ndir = \"/dev/full/logs\"\n", upstream.url);
+    let s = program::serve_with(&home.config("config.toml", &config), &[], std::fs::File::create("/dev/full").unwrap().into());
+    let r = post(&s.address, QUESTION.as_bytes()).await;
+    assert_eq!((r.status(), r.error().0.as_str()), (503, "unavailable"));
+    s.stop();
+}
+
 /// A custom provider speaks a built-in protocol, sends only its configured headers,
 /// and names itself in model ids and errors.
 #[tokio::test]

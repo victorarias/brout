@@ -31,6 +31,9 @@ pub fn target(head: &http::request::Parts) -> Result<Target, Response> {
     match (hosts.next(), hosts.next()) {
         (None, _) if head.version == Version::HTTP_11 => return Err(bad_request(": missing required Host header")),
         (_, Some(_)) => return Err(bad_request(": too many Host headers")),
+        (Some(host), None) if !host.as_bytes().iter().all(|c| c.is_ascii_alphanumeric() || b"!$%&()*+,-.:;='[]_~".contains(c)) => {
+            return Err(bad_request(": malformed Host header"));
+        }
         _ => {}
     }
     let escaped = head.uri.path();

@@ -154,6 +154,14 @@ fn logs_without_the_key_in_the_environment() {
     assert_eq!((ran.ok, ran.stdout), (true, format!("no requests logged in {dir}\n")));
     let ran = brout(&["logs", "show", "20261025-153012-7f3a9c", "--config", &path]);
     assert_eq!((ran.ok, ran.stderr), (false, format!("brout: no request 20261025-153012-7f3a9c: {dir}/2026-10-25.jsonl does not exist\n")));
+    #[cfg(target_os = "linux")] // for its /dev/full
+    {
+        let mut logs = program::command(&["logs", "show", "20261025-153012-7f3a9c", "--config", &path]);
+        std::fs::create_dir(home.path("logs")).unwrap();
+        std::fs::write(home.path("logs/2026-10-25.jsonl"), "{\"v\":1,\"id\":\"20261025-153012-7f3a9c\"}\n").unwrap();
+        let ran: program::Ran = logs.stdout(std::fs::File::create("/dev/full").unwrap()).output().unwrap().into();
+        assert_eq!((ran.ok, ran.stderr.as_str()), (false, "brout: write /dev/stdout: no space left on device\n"));
+    }
     let ran = brout(&["logs", "show", "../etc", "--config", &path]);
     assert!(!ran.ok && ran.stderr.contains(r#""../etc" is not a brout request id"#), "{ran:?}");
 }

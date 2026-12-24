@@ -11,3 +11,8 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# They panic when the write fails, so a full disk would end a request.
+[workspace.lints.clippy]
+print_stderr = "deny"
+print_stdout = "deny"

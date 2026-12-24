@@ -3,10 +3,10 @@
 use std::net::IpAddr;
 
 use brout::golang::json::{self, Encode, Path as At, Value, Writer, marshal};
-use brout::golang::{quote, text};
-use brout::provider::{cause, client};
+use brout::golang::text;
+use brout::provider::{self, cause, client};
 use bytes::Bytes;
-use http::HeaderMap;
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use tokio_util::sync::CancellationToken;
 
 use crate::flags::Flags;
@@ -104,19 +104,15 @@ pub struct Answer {
 
 /// POSTs JSON to url. The management API refuses a POST that does not say it is
 /// JSON. The error names the url, as Go's client does.
-pub async fn post(ctx: &CancellationToken, url: &str, body: Vec<u8>, headers: HeaderMap) -> Result<Answer, String> {
-    let call = async {
-        let request = client()?.post(url).header("Content-Type", "application/json").headers(headers).body(body);
-        let response = request.send().await.map_err(|err| cause(&err))?;
-        let (status, headers) = (response.status().as_u16(), response.headers().clone());
-        let body = response.bytes().await.map_err(|err| cause(&err))?;
-        Ok(Answer { status, headers, body })
+pub async fn post(ctx: &CancellationToken, url: &str, body: Vec<u8>, mut headers: HeaderMap) -> Result<Answer, String> {
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let response = provider::post(ctx, &client()?, url, headers, body).await?;
+    let (status, headers) = (response.status().as_u16(), response.headers().clone());
+    let body = tokio::select! {
+        body = response.bytes() => body.map_err(|err| cause(&err))?,
+        () = ctx.cancelled() => return Err("context canceled".into()),
     };
-    let answer = tokio::select! {
-        answer = call => answer,
-        () = ctx.cancelled() => Err("context canceled".to_string()),
-    };
-    answer.map_err(|err| format!("Post {}: {err}", quote(url)))
+    Ok(Answer { status, headers, body })
 }
 
 /// The URL a client command calls for the config's listen. A listen on every

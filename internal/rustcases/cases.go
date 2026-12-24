@@ -105,6 +105,18 @@ func exchangeCases() []exchange {
 			post(fmt.Sprintf("%s refused %d", model, i), decisionBody(model, `"x"`, small), up)
 		}
 	}
+	moved := func(status int, location string) answer {
+		return answer{Status: status, Headers: map[string]string{"Location": location}, Body: text("moved")}
+	}
+	for _, model := range []string{"ts/m", "oa/m"} {
+		for _, up := range []answer{
+			moved(301, "/moved?x=1"), moved(302, "moved"), moved(303, "/moved"), moved(307, "/moved"), moved(308, upstreamURL+"/moved"), moved(308, otherURL+"/moved"), moved(300, "/moved"), moved(308, ""), moved(307, "http://[bad/"),
+		} {
+			post(fmt.Sprintf("%s moved %d to %q", model, up.Status, up.Headers["Location"]), decisionBody(model, `"x"`, small), up)
+			cases[len(cases)-1].Then = &answer{Status: 200, Body: text(one(""))}
+		}
+	}
+	post("moved in a circle", decisionBody("ts/m", `"x"`, small), moved(308, "/again"))
 	names := func(n int) string {
 		var b strings.Builder
 		for i := range n {
@@ -128,6 +140,9 @@ func exchangeCases() []exchange {
 	}
 	for _, host := range []string{"-", "", "localhost", "LOCALHOST:1", "127.9.9.9", "[::1]", "[::1]:80", "::1", "[::ffff:127.0.0.1]:1", "::ffff:127.0.0.1", "0.0.0.0", "localhost.", "127.0.0.1.example", "127.1", "0177.0.0.1", "127.0.0.1:x", "[127.0.0.1]", "evil.example:7979", "localhost:80:80"} {
 		add("config for Host "+host, "GET", "/v1/config", [][2]string{{"Host", host}}, "", ok)
+	}
+	for _, host := range []string{"a b", "a/b", "a\"b", "a<b", "a\\b", "a@b", "é", "!$%&()*+,-.:;='[]_~", "a?b", "a#b", "a^b", "a`b", "a{b", "a|b"} {
+		add("models for Host "+host, "GET", "/v1/models", [][2]string{{"Host", host}}, "", ok)
 	}
 	jsonType := [][2]string{{"Content-Type", "application/json"}}
 	for _, contentType := range []string{"application/json", "Application/JSON; charset=utf-8", "application/json;", "application/json; x", "application/json, text/plain", "application/jsonx", "text/plain", "", " application/json ", "application/json; charset=\"utf-8"} {
@@ -163,6 +178,9 @@ func exchangeCases() []exchange {
 	for _, data := range [][]byte{nil, zs, twoZs, zs[:len(zs)-5], []byte("not zstandard at all")} {
 		compressed("zstd", data)
 	}
+	compressed("GZIP", []byte("not gzip at all"))
+	compressed("GZIP", gz[:len(gz)-3])
+	compressed("zstd", wideZstandard(body))
 	compressed("identity", []byte(body))
 	compressed("br", []byte(body))
 	compressed("gzip, zstd", gz)
@@ -206,6 +224,17 @@ func zstandard(body string) []byte {
 	var b bytes.Buffer
 	zw, _ := zstd.NewWriter(&b)
 	zw.Write([]byte(body))
+	zw.Close()
+	return b.Bytes()
+}
+
+// wideZstandard compresses as a stream whose frame says no size and asks for the
+// largest window that Go's decoder takes.
+func wideZstandard(body string) []byte {
+	var b bytes.Buffer
+	zw, _ := zstd.NewWriter(&b, zstd.WithWindowSize(zstd.MaxWindowSize))
+	zw.Write([]byte(body))
+	zw.Flush()
 	zw.Close()
 	return b.Bytes()
 }

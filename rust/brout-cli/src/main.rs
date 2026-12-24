@@ -7,9 +7,10 @@ mod serve;
 mod service_command;
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
-use brout::golang::quote;
+use brout::golang::{path_error, quote};
 use brout_cli::config;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -40,16 +41,25 @@ commands:
   service status        show whether it is loaded and its configured address
 ";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into()).collect();
-    match run_until_signal(&args).await {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => return failed(&format!("starting threads: {err}")),
+    };
+    let ended = runtime.block_on(run_until_signal(&args));
+    // A name lookup that nobody waits for any more holds its thread until it
+    // answers. The program ends without it.
+    runtime.shutdown_background();
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("brout: {err}");
-            ExitCode::FAILURE
-        }
+        Err(err) => failed(&err),
     }
+}
+
+fn failed(err: &str) -> ExitCode {
+    complain(&format!("brout: {err}\n"));
+    ExitCode::FAILURE
 }
 
 /// Runs a command. An interrupt or a termination signal cancels its context, and
@@ -70,7 +80,7 @@ async fn run_until_signal(args: &[String]) -> Result<(), String> {
 
 async fn run(ctx: &CancellationToken, args: &[String]) -> Result<(), String> {
     let [command, args @ ..] = args else {
-        eprint!("{USAGE}");
+        complain(USAGE);
         return Err("no command".into());
     };
     match (command.as_str(), args) {
@@ -84,15 +94,31 @@ async fn run(ctx: &CancellationToken, args: &[String]) -> Result<(), String> {
         ("service", args) => return service_command::command(ctx, args).await,
         ("help" | "-h" | "--help", _) => print(USAGE),
         (unknown, _) => {
-            eprint!("{USAGE}");
+            complain(USAGE);
             return Err(format!("unknown command {}", quote(unknown)));
         }
     }
     Ok(())
 }
 
-/// Writes to stdout. A reader that went away, such as head, is not an error.
-fn print(text: &str) {
+/// Writes the output that a command is for to stdout. A reader that went away, such
+/// as head, is not an error.
+fn write_out(text: &str) -> Result<(), String> {
     let mut out = io::stdout().lock();
-    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(path_error("write", Path::new("/dev/stdout"), &err)),
+        _ => Ok(()),
+    }
+}
+
+/// Writes a note about what brout did to stdout. What it did stands when nobody can
+/// read the note.
+fn print(text: &str) {
+    let _ = write_out(text);
+}
+
+/// Writes to stderr. A full disk or a closed stderr must not stop what brout is
+/// doing, and eprint! panics on both.
+fn complain(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
 }

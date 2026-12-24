@@ -9,7 +9,7 @@ use brout::gateway;
 use brout::provider::systemone::{self, Adapter, SUB_Q, TYPE_SAFE};
 use brout::provider::{Headers, Provider as Api};
 use brout::router::{Attempt, Clock, RealClock, Router, STATUS_CANCELED};
-use brout::server::{BODY_LIMIT, Exchange, Options, Server};
+use brout::server::{BODY_LIMIT, Exchange, Life, Options, Server};
 use serde_json::{Value, json};
 use support::{Does, FakeClock, Message, Provider, answer, answers, call, floats, is_request_id, post, provider, serve};
 use tokio::io::AsyncWriteExt;
@@ -386,6 +386,23 @@ async fn caller_goes_away() {
 
     let e = std::future::poll_fn(|cx| b.finished.lock().unwrap().poll_recv(cx)).await.unwrap();
     assert_eq!((e.status, e.attempts.len(), e.attempts[0].model.as_str()), (STATUS_CANCELED, 1, "typesafe/jev-latest"), "{e:?}");
+}
+
+/// A connection that never finished its first request does not hold up a stop for
+/// longer than Go lets it: 5 s.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_a_connection_with_half_a_request() {
+    let server = Arc::new(Server::new(Options::new(Arc::new(Router::new(Default::default(), vec![], Duration::from_secs(4), Arc::new(RealClock))))));
+    // One byte fits, so a write ends once the server has read what is before it.
+    let (mut caller, stream) = tokio::io::duplex(1);
+    let life = Life::default();
+    let opened = tokio::time::Instant::now();
+    let stop = async {
+        caller.write_all(b"GET /v1/models HTTP/1.1\r\nHo").await.unwrap();
+        life.stopping.cancel();
+    };
+    tokio::join!(server.serve(stream, "127.0.0.1:1".parse().unwrap(), life.clone()), stop);
+    assert_eq!(opened.elapsed().as_secs(), 5);
 }
 
 #[tokio::test]

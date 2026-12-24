@@ -74,6 +74,7 @@ pub async fn read_message(stream: &mut TcpStream, no_body: bool) -> Message {
     let headers: BTreeMap<_, _> = lines.filter_map(|l| l.split_once(": ")).map(|(k, v)| (canonical_header(k), v.to_string())).collect();
     let mut body = data.split_off(end + 4);
     let length = headers.get("Content-Length").map(|l| l.parse::<usize>().unwrap());
+    let no_body = no_body || length.is_none() && !first.starts_with("HTTP/"); // a request says its length
     while !no_body && length.is_none_or(|l| body.len() < l) {
         if stream.read_buf(&mut body).await.unwrap_or(0) == 0 {
             break;
@@ -120,6 +121,10 @@ pub async fn serve(server: Server) -> String {
 #[derive(Clone)]
 pub enum Does {
     Answer(u16, Vec<u8>),
+    /// Answers with a Location.
+    Moved(u16, String, Vec<u8>),
+    /// Sends the status and a part of the body, and then as Block.
+    Stall(u16, Vec<u8>),
     /// Closes the connection without an answer.
     HangUp,
     /// Never answers, and ends when brout closes the connection.
@@ -166,16 +171,24 @@ pub async fn provider(handler: impl Fn(&Message) -> Does + Send + Sync + 'static
                     Does::Block => {
                         let _ = stream.read_to_end(&mut Vec::new()).await;
                     }
-                    Does::Answer(status, body) => {
-                        let length = if matches!(status, 204 | 304) { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
-                        let head = format!("HTTP/1.1 {status} Status\r\nConnection: close\r\n{length}\r\n");
+                    Does::Stall(status, body) => {
+                        let head = format!("HTTP/1.1 {status} Status\r\nContent-Length: {}\r\n\r\n", body.len() + 1);
                         let _ = stream.write_all(&[head.as_bytes(), &body].concat()).await;
+                        let _ = stream.read_to_end(&mut Vec::new()).await;
                     }
+                    Does::Answer(status, body) => write_answer(&mut stream, status, "", &body).await,
+                    Does::Moved(status, location, body) => write_answer(&mut stream, status, &format!("Location: {location}\r\n"), &body).await,
                 }
             });
         }
     });
     provider
+}
+
+async fn write_answer(stream: &mut TcpStream, status: u16, headers: &str, body: &[u8]) {
+    let length = if matches!(status, 204 | 304) { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+    let head = format!("HTTP/1.1 {status} Status\r\nConnection: close\r\n{headers}{length}\r\n");
+    let _ = stream.write_all(&[head.as_bytes(), body].concat()).await;
 }
 
 /// Answers every question it is asked, as model, with the first choice and the

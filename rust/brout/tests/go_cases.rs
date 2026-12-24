@@ -11,7 +11,9 @@ use serde_json::Value;
 use brout::decision::encode;
 use brout::gateway::{self, Gateway, parse_toml};
 use brout::golang::json::{Encode, Writer, marshal};
+use brout::golang::proxy::NoProxy;
 use brout::golang::{canonical_header, duration_string, parse_duration, quote};
+use brout::provider::client;
 use brout::server::{Options, Server};
 use support::{Does, call, provider, serve};
 
@@ -79,18 +81,28 @@ fn without_duration(body: Vec<u8>) -> Vec<u8> {
 
 #[tokio::test]
 async fn exchanges_answer_as_go_does() {
-    let next = Arc::new(Mutex::new(Does::HangUp));
+    // What the provider does with the calls of a case. The last one stays.
+    let next = Arc::new(Mutex::new(Vec::new()));
     let does = next.clone();
-    let upstream = provider(move |_| does.lock().unwrap().clone()).await;
+    let upstream = provider(move |_| {
+        let mut does = does.lock().unwrap();
+        if does.len() > 1 { does.remove(0) } else { does[0].clone() }
+    });
+    let upstream = upstream.await;
+    let other = upstream.url.replace("127.0.0.1", "localhost");
     let config = read("config.toml").replace("http://upstream", &upstream.url);
-    let client = reqwest::Client::new();
+    let client = client().unwrap();
     let mut wrong = Vec::new();
     for case in cases("exchanges.json").as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        *next.lock().unwrap() = match case["upstream"]["status"].as_u64().unwrap() as u16 {
+        let does = |answer: &Value| match answer["status"].as_u64().unwrap() as u16 {
             0 => Does::HangUp,
-            status => Does::Answer(status, bytes(&case["upstream"]["body"])),
+            status => match answer["headers"]["Location"].as_str() {
+                Some(location) => Does::Moved(status, location.replace("http://upstream", &upstream.url).replace("http://other", &other), bytes(&answer["body"])),
+                None => Does::Answer(status, bytes(&answer["body"])),
+            },
         };
+        *next.lock().unwrap() = [Some(&case["upstream"]), case.get("then")].into_iter().flatten().map(does).collect();
 
         let gateway = Arc::new(Gateway::new(gateway::Options { client: Some(client.clone()), ..Default::default() }));
         gateway.apply(parse_toml(config.as_bytes()).unwrap().0).await.unwrap();
@@ -108,7 +120,7 @@ async fn exchanges_answer_as_go_does() {
         let got_headers: BTreeMap<_, _> = seen.chain(id).collect();
         let mut got_body = without_duration(replace(&got.body, &upstream.url, "http://upstream"));
         let mut want_body = bytes(&want["body"]);
-        if case["upstream"]["status"] == 0 {
+        if case["upstream"]["status"] == 0 || case["upstream"]["headers"]["Location"] == "http://[bad/" {
             (got_body, want_body) = (without_reason(&got_body).into(), without_reason(&want_body).into());
         }
                 let mut check = |what: &str, got: String, want: String| {
@@ -205,6 +217,10 @@ fn values_print_as_go_prints_them() {
     for (bits, want) in pairs("floats") {
         let f = f64::from_bits(u64::from_str_radix(&bits, 16).unwrap());
         assert_eq!(String::from_utf8(encode(&Float(f))).unwrap(), want);
+    }
+    let no_proxy = NoProxy::parse(values["no_proxy"].as_str().unwrap());
+    for (url, want) in pairs("direct") {
+        assert_eq!(no_proxy.matches(&url.parse().unwrap()).to_string(), want, "{url}");
     }
     for case in values["durations"].as_array().unwrap() {
         let text = case["text"].as_str().unwrap();

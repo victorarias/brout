@@ -12,8 +12,9 @@ use crate::golang::quote;
 /// TypeSafe, the largest any provider documents, accepts 32 MiB.
 pub const BODY_LIMIT: usize = 64 << 20;
 
-/// The largest zstd window brout allocates, as Go's decoder allows: 64 MiB.
-const ZSTD_WINDOW_LOG: u32 = 26;
+/// The largest zstd window brout allocates, as Go's decoder allows: 512 MiB. A
+/// window takes memory only as the body fills it, and BODY_LIMIT ends that first.
+const ZSTD_WINDOW_LOG: u32 = 29;
 
 /// Reads body whole. encoding is the request's Content-Encoding header.
 pub async fn read<B>(mut body: B, encoding: &str) -> Result<Bytes, Error>
@@ -30,7 +31,11 @@ where
             return Err(Error::new(415, "invalid_request", message));
         }
     };
-    let invalid = |err: String| Error::new(422, "invalid_request", format!("the body is not valid {encoding}: {err}"));
+    let invalid = |err: String| {
+        // Go names the encoding as the caller wrote it once it has read a header.
+        let shown = if matches!(err.as_str(), "EOF" | "gzip: invalid header") { &coding } else { encoding };
+        Error::new(422, "invalid_request", format!("the body is not valid {shown}: {err}"))
+    };
 
     let mut data = BytesMut::new();
     while let Some(frame) = body.frame().await {

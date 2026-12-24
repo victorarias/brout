@@ -63,7 +63,12 @@ pub struct Serve {
 
 /// Starts brout serve with the config at path, and waits until it listens.
 pub fn serve(config: &str, env: &[(&str, &str)]) -> Serve {
-    let mut child = command(&["serve", "--config", config]).envs(env.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    serve_with(config, env, Stdio::piped())
+}
+
+/// As serve, with stderr going to stderr.
+pub fn serve_with(config: &str, env: &[(&str, &str)], stderr: Stdio) -> Serve {
+    let mut child = command(&["serve", "--config", config]).envs(env.iter().copied()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     let Some(address) = line.trim().strip_prefix("brout listening on http://") else {
@@ -88,7 +93,9 @@ impl Serve {
 
     pub fn wait(&mut self) -> String {
         let mut stderr = String::new();
-        self.child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        if let Some(mut out) = self.child.stderr.take() {
+            out.read_to_string(&mut stderr).unwrap();
+        }
         assert!(self.child.wait().unwrap().success(), "serve failed after shutdown: {stderr}");
         stderr
     }

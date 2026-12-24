@@ -80,7 +80,8 @@ fn xdg(name: &str, fallback: &str) -> PathBuf {
 
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(rest) => home().join(rest),
+        // join would take a rest that starts with / as the whole path.
+        Some(rest) => home().join(rest.trim_start_matches('/')),
         None => path.into(),
     }
 }
